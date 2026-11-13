@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'crypto';
 import * as QRCode from 'qrcode';
 import { NotificationService } from '../notification/notification.service';
 import { PlateformeFinanceService } from '../plateforme/plateforme-finance.service';
-import { Retrait } from '../paiement/retrait.model';
+import { computeSoldesRetrait } from '../paiement/retrait-balance';
 
 @Injectable()
 export class VenteService {
@@ -63,20 +63,16 @@ export class VenteService {
       if (row.statut === 'remboursee') result.rembourse += row.montant;
       return result;
     }, { disponible: 0, bloque: 0, rembourse: 0 });
-    // Les retraits (payouts FedaPay) envoyés ou en cours sont déduits du solde libéré ; un retrait échoué rend le montant.
-    const withdrawals = await this.dataSource.getRepository(Retrait).createQueryBuilder('retrait')
-      .select('retrait.statut', 'statut').addSelect('COALESCE(SUM(retrait.montant), 0)', 'total')
-      .where('retrait.commercantId = :merchantId AND retrait.statut IN (:...statuts)', { merchantId, statuts: ['en_cours', 'envoye'] })
-      .groupBy('retrait.statut').getRawMany<{ statut: string; total: string }>();
-    const retraitEnCours = Number(withdrawals.find((row) => row.statut === 'en_cours')?.total ?? 0);
-    const retire = Number(withdrawals.find((row) => row.statut === 'envoye')?.total ?? 0);
-    const libereTotal = totals.disponible;
+    // Solde retirable : libéré depuis plus de 24 h, moins les retraits en cours ou envoyés.
+    const soldes = await computeSoldesRetrait(this.dataSource.manager, merchantId);
     return {
       ...totals,
-      disponible: Math.max(0, libereTotal - retraitEnCours - retire),
-      libereTotal,
-      retraitEnCours,
-      retire,
+      disponible: soldes.disponible,
+      libereTotal: soldes.libere,
+      enAttenteDelai: soldes.enAttenteDelai,
+      prochaineDisponibilite: soldes.prochaineDisponibilite,
+      retraitEnCours: soldes.enCours,
+      retire: soldes.retire,
       devise: 'XOF',
       versementAutomatiqueActif: true,
       messageVersement: 'Retirez vos montants libérés vers votre compte Mobile Money depuis cette page.',

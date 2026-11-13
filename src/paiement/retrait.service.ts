@@ -5,7 +5,7 @@ import { DataSource, EntityManager, In } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { Retrait } from './retrait.model';
 import { FedaPayService } from './fedapay.service';
-import { VenteRemise } from '../vente/vente-remise.model';
+import { computeSoldesRetrait, RETRAIT_DELAI_HEURES } from './retrait-balance';
 import { Utilisateur } from '../utilisateur/utilisateur.model';
 import { NotificationService } from '../notification/notification.service';
 
@@ -46,25 +46,15 @@ export class RetraitService {
       indicatif: `+${DIAL_CODE[country] ?? ''}`,
       longueurNumero: LOCAL_PHONE_LENGTH[country] ?? null,
       minimum: RETRAIT_MIN,
+      delaiHeures: RETRAIT_DELAI_HEURES,
       maximum: RETRAIT_MAX,
       modes: PAYOUT_MODES.filter((item) => item.pays === country).map(({ mode, label }) => ({ mode, label })),
     };
   }
 
-  /** Solde retirable = remises libérées − retraits en cours ou envoyés (un retrait échoué rend le montant). */
-  async soldes(merchantId: number, manager: EntityManager = this.dataSource.manager) {
-    const libere = Number((await manager.createQueryBuilder(VenteRemise, 'remise')
-      .select('COALESCE(SUM(remise.montant), 0)', 'total')
-      .where('remise.commercantId = :merchantId AND remise.statut = :statut', { merchantId, statut: 'liberee' })
-      .getRawOne<{ total: string }>())?.total ?? 0);
-    const rows = await manager.createQueryBuilder(Retrait, 'retrait')
-      .select('retrait.statut', 'statut').addSelect('COALESCE(SUM(retrait.montant), 0)', 'total')
-      .where('retrait.commercantId = :merchantId AND retrait.statut IN (:...statuts)', { merchantId, statuts: ['en_cours', 'envoye'] })
-      .groupBy('retrait.statut')
-      .getRawMany<{ statut: string; total: string }>();
-    const enCours = Number(rows.find((row) => row.statut === 'en_cours')?.total ?? 0);
-    const retire = Number(rows.find((row) => row.statut === 'envoye')?.total ?? 0);
-    return { libere, enCours, retire, disponible: Math.max(0, libere - enCours - retire) };
+  /** Solde retirable (délai de 24 h après chaque libération) : voir retrait-balance.ts. */
+  soldes(merchantId: number, manager: EntityManager = this.dataSource.manager) {
+    return computeSoldesRetrait(manager, merchantId);
   }
 
   list(merchantId: number) {
@@ -103,8 +93,11 @@ export class RetraitService {
       if (!merchant) throw new NotFoundException('Compte commerçant introuvable.');
       const pending = await manager.count(Retrait, { where: { commercantId: merchantId, statut: In(['en_cours']) } });
       if (pending > 0) throw new ConflictException('Un retrait est déjà en cours. Attendez sa confirmation avant d’en demander un autre.');
-      const { disponible } = await this.soldes(merchantId, manager);
-      if (montant > disponible) throw new BadRequestException(`Solde insuffisant : vous pouvez retirer au maximum ${disponible.toLocaleString('fr-FR')} FCFA.`);
+      const { disponible, enAttenteDelai } = await this.soldes(merchantId, manager);
+      if (montant > disponible) {
+        const delay = enAttenteDelai > 0 ? ` ${enAttenteDelai.toLocaleString('fr-FR')} FCFA libérés récemment deviendront retirables ${RETRAIT_DELAI_HEURES} h après leur libération.` : '';
+        throw new BadRequestException(`Solde insuffisant : vous pouvez retirer au maximum ${disponible.toLocaleString('fr-FR')} FCFA pour le moment.${delay}`);
+      }
       const retrait = await manager.save(Retrait, manager.create(Retrait, {
         commercantId: merchantId,
         reference: `RET-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`,

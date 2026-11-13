@@ -2,7 +2,9 @@ import { BadGatewayException, BadRequestException, ConflictException } from '@ne
 import { RetraitService } from './retrait.service';
 import { FedaPayService } from './fedapay.service';
 
-function setup(options: { libere?: number; reserved?: Array<{ statut: string; total: string }>; pending?: number; payout?: () => Promise<{ id: string; status: string }> } = {}) {
+const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+
+function setup(options: { libere?: number; remises?: Array<{ montant: string; liberation: string }>; reserved?: Array<{ statut: string; total: string }>; pending?: number; payout?: () => Promise<{ id: string; status: string }> } = {}) {
   const saved: any[] = [];
   const query = (result: unknown, many = false) => {
     const qb: any = {
@@ -14,7 +16,7 @@ function setup(options: { libere?: number; reserved?: Array<{ statut: string; to
   const manager: any = {
     createQueryBuilder: (entity: { name: string }) => entity.name === 'Utilisateur'
       ? query({ id: 9, nom: 'Kadanga', prenom: 'Réginald', email: 'r@orion.tg' })
-      : entity.name === 'VenteRemise' ? query({ total: String(options.libere ?? 10_000) }) : query(options.reserved ?? [], true),
+      : entity.name === 'VenteRemise' ? query(options.remises ?? [{ montant: String(options.libere ?? 10_000), liberation: daysAgo(2) }], true) : query(options.reserved ?? [], true),
     count: async () => options.pending ?? 0,
     create: (_entity: unknown, value: object) => ({ id: 1, ...value }),
     save: async (_entity: unknown, value: object) => { saved.push({ ...value }); return value; },
@@ -40,6 +42,18 @@ describe('RetraitService', () => {
     const { service, fedapay } = setup({ libere: 5_000, reserved: [{ statut: 'envoye', total: '4000' }] });
     await expect(service.request(9, { montant: 2_000, mode: 'togocel', telephone: '90112233' })).rejects.toThrow('Solde insuffisant');
     expect(fedapay.createAndStartPayout).not.toHaveBeenCalled();
+  });
+
+  it('waits 24 h after a release before the amount can be withdrawn', async () => {
+    // 5 000 libérés hier + 5 500 libérés il y a une heure : seuls 5 000 sont retirables.
+    const remises = [{ montant: '5000', liberation: daysAgo(1.5) }, { montant: '5500', liberation: daysAgo(1 / 24) }];
+    const { service, fedapay } = setup({ remises });
+    const soldes = await service.soldes(9);
+    expect(soldes).toMatchObject({ libere: 10_500, enAttenteDelai: 5_500, disponible: 5_000 });
+    expect(soldes.prochaineDisponibilite).not.toBeNull();
+    await expect(service.request(9, { montant: 6_000, mode: 'togocel', telephone: '90112233' })).rejects.toThrow(/maximum 5.000 FCFA pour le moment. 5.500 FCFA libérés récemment/);
+    await expect(service.request(9, { montant: 5_000, mode: 'togocel', telephone: '90112233' })).resolves.toMatchObject({ montant: 5_000 });
+    expect(fedapay.createAndStartPayout).toHaveBeenCalledTimes(1);
   });
 
   it('allows only one pending withdrawal at a time', async () => {
