@@ -25,6 +25,7 @@ import { Mission, StatutMission } from '../mission/mission.model';
 import { TransactionPurpose } from '../transaction/transaction.model';
 import { NotificationService } from '../notification/notification.service';
 import { PlateformeFinanceService } from '../plateforme/plateforme-finance.service';
+import { Retrait, type RetraitStatut } from './retrait.model';
 
 export interface FedaPayCheckoutDto {
   produitIds: number[];
@@ -354,6 +355,80 @@ export class FedaPayService {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Payouts (retraits commerçants vers Mobile Money)
+  // ---------------------------------------------------------------------------
+
+  /** Statut FedaPay d'un payout -> statut Orion d'un retrait. */
+  static payoutStatusToRetrait(status: string): RetraitStatut {
+    const value = status.toLowerCase();
+    if (value === 'sent') return 'envoye';
+    if (['failed', 'canceled', 'cancelled', 'declined', 'rejected'].includes(value)) return 'echoue';
+    return 'en_cours';
+  }
+
+  /** Crée le payout puis le déclenche immédiatement (POST /payouts puis PUT /payouts/start). */
+  async createAndStartPayout(input: {
+    amount: number;
+    mode: string;
+    phone: string;
+    country: string;
+    reference: string;
+    customer: { firstname: string; lastname: string; email: string };
+  }): Promise<{ id: string; status: string }> {
+    const created = this.unwrap(await this.request('/payouts', {
+      method: 'POST',
+      body: JSON.stringify({
+        amount: input.amount,
+        currency: { iso: 'XOF' },
+        mode: input.mode,
+        merchant_reference: input.reference,
+        customer: {
+          firstname: input.customer.firstname,
+          lastname: input.customer.lastname,
+          email: input.customer.email,
+          phone_number: { number: input.phone, country: input.country },
+        },
+      }),
+    }), 'payout');
+    const id = created.id;
+    if (id === undefined || id === null) throw new BadGatewayException('FedaPay n’a pas renvoyé d’identifiant de payout');
+
+    const started = await this.request('/payouts/start', {
+      method: 'PUT',
+      body: JSON.stringify({ payouts: [{ id }] }),
+    });
+    const list = (started.payouts ?? (started.data as FedaPayResource | undefined)?.payouts) as FedaPayResource[] | undefined;
+    const payout = Array.isArray(list) && list[0] ? list[0] : created;
+    const status = String(payout.status ?? created.status ?? 'pending');
+    this.logger.log(`FedaPay payout ${String(id)} started for ${input.reference} (${status}).`);
+    return { id: String(id), status };
+  }
+
+  async getPayoutStatus(payoutId: string): Promise<string> {
+    const payout = this.unwrap(await this.request(`/payouts/${encodeURIComponent(payoutId)}`), 'payout');
+    return String(payout.status ?? 'pending');
+  }
+
+  /**
+   * Relit le statut du payout chez FedaPay et met le retrait à jour.
+   * Un retrait déjà terminé (envoyé ou échoué) n'est jamais modifié.
+   */
+  async syncPayout(payoutId: string): Promise<Retrait | null> {
+    const status = await this.getPayoutStatus(payoutId);
+    const next = FedaPayService.payoutStatusToRetrait(status);
+    const repo = this.dataSource.getRepository(Retrait);
+    const claim = await repo.createQueryBuilder().update(Retrait)
+      .set({ statut: next, fedapayStatut: status, erreur: next === 'echoue' ? `Payout FedaPay ${status}` : null })
+      .where('"fedapayPayoutId" = :payoutId AND statut = :pending', { payoutId, pending: 'en_cours' })
+      .execute();
+    const retrait = await repo.findOne({ where: { fedapayPayoutId: payoutId } });
+    if (retrait && claim.affected && next !== 'en_cours') {
+      await this.notificationService.notifyWithdrawal(retrait.commercantId, retrait.id, retrait.montant, next === 'envoye', retrait.erreur);
+    }
+    return retrait;
+  }
+
   async handleWebhook(payload: Buffer, signature: string | undefined) {
     const secret = this.config.get<string>('FEDAPAY_WEBHOOK_SECRET');
     if (!secret) {
@@ -386,6 +461,16 @@ export class FedaPayService {
       : {};
     const eventName = String(event.name ?? event.type ?? '').toLowerCase();
     this.logger.log(`Verified FedaPay webhook event: ${eventName || 'unnamed'}.`);
+    if (eventName.startsWith('payout.')) {
+      const payoutId = eventObject.id ?? dataObject.id ?? eventData.id;
+      if (payoutId === undefined || payoutId === null) {
+        this.logger.warn(`FedaPay ${eventName} without payout ID.`);
+        return { received: true, processed: false };
+      }
+      const retrait = await this.syncPayout(String(payoutId));
+      this.logger.log(`FedaPay payout ${String(payoutId)} synced (${retrait ? retrait.statut : 'aucun retrait Orion'}).`);
+      return { received: true, processed: Boolean(retrait) };
+    }
     if (eventName && !eventName.startsWith('transaction.')) {
       this.logger.warn(`Ignoring unsupported FedaPay event: ${eventName}.`);
       return { received: true, processed: false };

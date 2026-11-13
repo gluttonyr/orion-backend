@@ -103,6 +103,20 @@ export class NotificationService {
     });
   }
 
+  /** Résultat d'un retrait Mobile Money (payout FedaPay). Une seule notification par issue. */
+  async notifyWithdrawal(merchantId: number, retraitId: number, amount: number, sent: boolean, reason?: string | null) {
+    await this.insertOnce({
+      userId: merchantId,
+      eventKey: `retrait-${retraitId}-${sent ? 'sent' : 'failed'}`,
+      type: sent ? 'withdrawal_sent' : 'withdrawal_failed',
+      title: sent ? 'Retrait envoyé' : 'Retrait échoué',
+      message: sent
+        ? `${Number(amount).toLocaleString('fr-FR')} XOF ont été envoyés sur votre compte Mobile Money.`
+        : `Le retrait de ${Number(amount).toLocaleString('fr-FR')} XOF n’a pas abouti${reason ? ` : ${reason}` : ''}. Le montant est de nouveau disponible dans votre portefeuille.`,
+      referenceId: retraitId,
+    });
+  }
+
   private async insertOnce(data: Pick<Notification, 'userId' | 'eventKey' | 'type' | 'title' | 'message' | 'referenceId'>) {
     await this.notifications.createQueryBuilder()
       .insert()

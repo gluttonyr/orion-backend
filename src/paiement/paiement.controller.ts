@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, HttpCode, InternalServerErrorException, Logger, Param, Post, Req, UnauthorizedException } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, InternalServerErrorException, Logger, Param, ParseIntPipe, Post, Req, UnauthorizedException } from '@nestjs/common';
 import type { RawBodyRequest } from '@nestjs/common';
 import type { Request } from 'express';
 import { CinetpayService } from './cinetpay.service';
@@ -7,6 +7,9 @@ import { TransactionService } from '../transaction/transaction.service';
 import { TransactionStatus } from '../transaction/transaction.model';
 import { UtilisateurService } from '../utilisateur/utilisateur.service';
 import { Public } from '../auth/public.decorator';
+import { Roles } from '../auth/roles.decorator';
+import { CurrentUser, type CurrentUserClaims } from '../auth/current-user.decorator';
+import { RetraitService } from './retrait.service';
 
 @Controller('paiement')
 export class PaiementController {
@@ -17,7 +20,34 @@ export class PaiementController {
     private readonly fedapayService: FedaPayService,
     private readonly transactionService: TransactionService,
     private readonly utilisateurService: UtilisateurService,
+    private readonly retraitService: RetraitService,
   ) {}
+
+  // --- Retraits commerçants (payout FedaPay vers Mobile Money) ---
+  @Get('retraits/options')
+  @Roles('COMMERCANT')
+  retraitOptions() { return this.retraitService.modes(); }
+
+  @Get('retraits')
+  @Roles('COMMERCANT')
+  async mesRetraits(@CurrentUser() user: CurrentUserClaims) {
+    const [retraits, soldes] = await Promise.all([this.retraitService.list(user.id), this.retraitService.soldes(user.id)]);
+    return { soldes, retraits };
+  }
+
+  @Post('retraits')
+  @Roles('COMMERCANT')
+  @HttpCode(201)
+  demanderRetrait(@Body() body: { montant?: number; mode?: string; telephone?: string }, @CurrentUser() user: CurrentUserClaims) {
+    return this.retraitService.request(user.id, body);
+  }
+
+  @Post('retraits/:id/actualiser')
+  @Roles('COMMERCANT')
+  @HttpCode(200)
+  actualiserRetrait(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserClaims) {
+    return this.retraitService.refresh(user.id, id);
+  }
 
   private publicTransaction<T extends { paymentToken?: unknown; notifyToken?: unknown }>(transaction: T) {
     const { paymentToken: _paymentToken, notifyToken: _notifyToken, ...safeTransaction } = transaction;
