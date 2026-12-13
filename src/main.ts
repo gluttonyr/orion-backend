@@ -8,6 +8,9 @@ async function bootstrap() {
     'http://localhost:5173',
     'http://127.0.0.1:5173',
     'http://10.0.2.2:5173',
+    // App mobile Expo ouverte dans le navigateur (npx expo start --web)
+    'http://localhost:8081',
+    'http://127.0.0.1:8081',
     ...(process.env.CORS_ORIGINS ?? '')
       .split(',')
       .map((origin) => origin.trim())
