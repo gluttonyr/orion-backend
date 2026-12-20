@@ -40,8 +40,8 @@ export const GRILLE_PAR_DEFAUT: GrilleLivraison = {
   nuitFin: 6,
   fraisOrionJour: 100,
   fraisOrionNuit: 150,
-  // Les frais de récupération du colis (qui s'ajoutent) ne sont pas encore connus.
-  provisoire: true,
+  // Pas de frais de récupération du colis en plus (décision du 2026-12-20) : la grille est complète.
+  provisoire: false,
 };
 
 /** Les routes de Lomé allongent le trajet d'environ 30 % par rapport à la ligne droite. */
