@@ -16,6 +16,7 @@ function createWebhookService(): FedaPayService {
     {} as any,
     {} as any,
     {} as any,
+    {} as any,
   );
 }
 
@@ -74,6 +75,7 @@ describe('FedaPayService.check', () => {
       {} as any,
       {} as any,
       transactionService as any,
+      {} as any,
       {} as any,
       {} as any,
       {} as any,

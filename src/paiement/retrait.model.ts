@@ -31,6 +31,15 @@ export class Retrait {
   @Column({ length: 2 })
   pays!: string;
 
+  /** commercant : gains d'un vendeur ; livraison : caisse commune du service de livraison (demandé par un gestionnaire). */
+  @Column({ type: 'varchar', length: 20, default: 'commercant' })
+  beneficiaire!: 'commercant' | 'livraison';
+
+  /** Service de livraison dont la caisse est débitée (beneficiaire = livraison). */
+  @Index()
+  @Column({ type: 'integer', nullable: true })
+  serviceLivraisonId!: number | null;
+
   @Column({ type: 'varchar', length: 20, default: 'en_cours' })
   statut!: RetraitStatut;
 

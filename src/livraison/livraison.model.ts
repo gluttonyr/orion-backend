@@ -1,0 +1,65 @@
+import { Column, CreateDateColumn, Entity, Index, PrimaryGeneratedColumn, UpdateDateColumn } from 'typeorm';
+
+/**
+ * a_attribuer : commande payée, en attente d'un service puis d'un livreur ; attribuee : livreur choisi par le gestionnaire ;
+ * recuperee : colis récupéré à la boutique ; en_route : le client peut suivre le livreur ; livree : remise confirmée.
+ */
+export type LivraisonStatut = 'a_attribuer' | 'attribuee' | 'recuperee' | 'en_route' | 'livree' | 'annulee';
+
+export const LIVRAISON_STATUTS: LivraisonStatut[] = ['a_attribuer', 'attribuee', 'recuperee', 'en_route', 'livree', 'annulee'];
+
+@Entity('livraison')
+export class Livraison {
+  @PrimaryGeneratedColumn()
+  id!: number;
+
+  /** Une seule livraison par commande. */
+  @Index({ unique: true })
+  @Column({ type: 'integer' })
+  venteId!: number;
+
+  /** Service qui a pris la livraison en charge (null : dans la file commune, visible par tous les services). */
+  @Index()
+  @Column({ type: 'integer', nullable: true })
+  serviceLivraisonId!: number | null;
+
+  @Index()
+  @Column({ type: 'integer', nullable: true })
+  livreurId!: number | null;
+
+  @Index()
+  @Column({ type: 'varchar', length: 20, default: 'a_attribuer' })
+  statut!: LivraisonStatut;
+
+  /** Lieu de livraison choisi par le client (lien Google Maps ou adresse). */
+  @Column({ type: 'text', nullable: true })
+  adresse!: string | null;
+
+  /** Frais de livraison payés par le client, en XOF (0 tant que la tarification au km n'est pas active). */
+  @Column({ type: 'integer', default: 0 })
+  frais!: number;
+
+  @Column({ type: 'timestamp', nullable: true })
+  priseEnChargeAt!: Date | null;
+
+  @Column({ type: 'integer', nullable: true })
+  attribueeParId!: number | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  attribueeAt!: Date | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  recupereeAt!: Date | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  enRouteAt!: Date | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  livreeAt!: Date | null;
+
+  @CreateDateColumn()
+  createdAt!: Date;
+
+  @UpdateDateColumn()
+  updatedAt!: Date;
+}

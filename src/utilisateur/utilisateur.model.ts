@@ -4,6 +4,8 @@ export enum UserRole {
   UTILISATEUR = 'UTILISATEUR',
   COMMERCANT = 'COMMERCANT',
   ADMIN = 'ADMIN',
+  GESTIONNAIRE_LIVRAISON = 'GESTIONNAIRE_LIVRAISON',
+  LIVREUR = 'LIVREUR',
 }
 
 @Entity()
@@ -50,5 +52,9 @@ export class Utilisateur {
 
   @Column({ nullable: true })
   image!: string;
+
+  /** Service de livraison auquel appartient un gestionnaire ou un livreur. */
+  @Column({ type: 'integer', nullable: true })
+  serviceLivraisonId!: number | null;
 
 }

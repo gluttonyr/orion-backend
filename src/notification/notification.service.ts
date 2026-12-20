@@ -117,6 +117,11 @@ export class NotificationService {
     });
   }
 
+  /** Événement du service de livraison (nouvelle livraison, prise en charge, attribution…). eventKey rend l'envoi idempotent. */
+  async notifyDeliveryEvent(userId: number, eventKey: string, type: string, title: string, message: string, livraisonId: number) {
+    await this.insertOnce({ userId, eventKey, type, title, message, referenceId: livraisonId });
+  }
+
   private async insertOnce(data: Pick<Notification, 'userId' | 'eventKey' | 'type' | 'title' | 'message' | 'referenceId'>) {
     await this.notifications.createQueryBuilder()
       .insert()

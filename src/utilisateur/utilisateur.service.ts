@@ -139,6 +139,17 @@ export class UtilisateurService implements OnModuleInit {
 
     if (!isMatch) { throw new UnauthorizedException('E-mail ou mot de passe incorrect.');}
 
+    // Comptes de livraison : refusés si le service ou le livreur est suspendu.
+    if (user.role === UserRole.GESTIONNAIRE_LIVRAISON || user.role === UserRole.LIVREUR) {
+      const [row] = await this.repo.manager.query(
+        `SELECT s.statut AS service, l.statut AS livreur FROM service_livraison s LEFT JOIN livreur l ON l."utilisateurId" = $1 WHERE s.id = $2`,
+        [user.id, user.serviceLivraisonId],
+      ) as Array<{ service: string; livreur: string | null }>;
+      if (!row || row.service !== 'actif' || (user.role === UserRole.LIVREUR && row.livreur !== 'actif')) {
+        throw new UnauthorizedException('Ce compte de livraison est suspendu. Contactez votre gestionnaire.');
+      }
+    }
+
     // Payload JWT
     const payload = {
       sub: user.id,

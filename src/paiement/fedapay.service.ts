@@ -26,6 +26,7 @@ import { TransactionPurpose } from '../transaction/transaction.model';
 import { NotificationService } from '../notification/notification.service';
 import { PlateformeFinanceService } from '../plateforme/plateforme-finance.service';
 import { Retrait, type RetraitStatut } from './retrait.model';
+import { LivraisonService } from '../livraison/livraison.service';
 
 export interface FedaPayCheckoutDto {
   produitIds: number[];
@@ -34,6 +35,8 @@ export interface FedaPayCheckoutDto {
   platform?: 'web' | 'mobile';
   /** Google Maps link chosen at checkout, same format as a store location. Falls back to the profile address. */
   adresseLivraison?: string;
+  /** retrait (par défaut) : le client récupère en boutique ; livraison : un service de livraison Orion apporte la commande. */
+  modeLivraison?: 'retrait' | 'livraison';
 }
 
 const MAPS_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'www.google.com', 'google.com', 'maps.google.com']);
@@ -67,6 +70,7 @@ export class FedaPayService {
     private readonly notificationService: NotificationService,
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly plateformeFinance: PlateformeFinanceService,
+    private readonly livraisonService: LivraisonService,
   ) {}
 
   private get apiKey() {
@@ -147,6 +151,9 @@ export class FedaPayService {
     if (input.platform !== undefined && input.platform !== 'web' && input.platform !== 'mobile') {
       throw new BadRequestException('Le canal de paiement indiqué est invalide');
     }
+    if (input.modeLivraison !== undefined && input.modeLivraison !== 'retrait' && input.modeLivraison !== 'livraison') {
+      throw new BadRequestException('Le mode de réception doit être « retrait » ou « livraison »');
+    }
     const deliveryLocation = parseDeliveryLocation(input.adresseLivraison);
     const customer = await this.utilisateurService.findOne(utilisateurId);
     if (!customer.prenom?.trim() || !customer.nom?.trim() || !customer.email?.trim()) {
@@ -205,6 +212,7 @@ export class FedaPayService {
       clientEmail: customer.email.trim().toLowerCase(),
       clientTelephone: customer.contact?.trim() || null,
       adresseLivraison,
+      modeLivraison: input.modeLivraison ?? 'retrait',
       produits: products,
       quantites: input.quantites.map(Number),
       prix_unitaires: products.map(getProductSellingPrice),
@@ -631,6 +639,7 @@ export class FedaPayService {
         return saved;
       });
       await this.notificationService.notifyOrderPaid(sale);
+      await this.livraisonService.onOrderPaid(sale.id);
       return saved;
     }
     if (status === 'canceled' || status === 'cancelled' || status === 'declined') {

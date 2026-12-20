@@ -30,6 +30,10 @@ export class Vente {
   @Column({ type: 'text', nullable: true, select: false })
   adresseLivraison!: string | null;
 
+  /** retrait : le client récupère en boutique ; livraison : un livreur Orion lui apporte la commande. */
+  @Column({ type: 'varchar', length: 20, default: 'retrait' })
+  modeLivraison!: 'retrait' | 'livraison';
+
   @Column({ type: 'integer', nullable: true })
   liveSessionId!: number | null;
 

@@ -10,6 +10,7 @@ import { Public } from '../auth/public.decorator';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser, type CurrentUserClaims } from '../auth/current-user.decorator';
 import { RetraitService } from './retrait.service';
+import { LivraisonService } from '../livraison/livraison.service';
 
 @Controller('paiement')
 export class PaiementController {
@@ -21,6 +22,7 @@ export class PaiementController {
     private readonly transactionService: TransactionService,
     private readonly utilisateurService: UtilisateurService,
     private readonly retraitService: RetraitService,
+    private readonly livraisonService: LivraisonService,
   ) {}
 
   // --- Retraits commerçants (payout FedaPay vers Mobile Money) ---
@@ -47,6 +49,31 @@ export class PaiementController {
   @HttpCode(200)
   actualiserRetrait(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserClaims) {
     return this.retraitService.refresh(user.id, id);
+  }
+
+  // --- Caisse d'un service de livraison (frais des livraisons terminées, retrait par un gestionnaire) ---
+  @Get('livraison/caisse')
+  @Roles('GESTIONNAIRE_LIVRAISON')
+  async caisseLivraison(@CurrentUser() user: CurrentUserClaims) {
+    const { service } = await this.livraisonService.managerContext(user.id);
+    const [retraits, soldes] = await Promise.all([this.retraitService.listDelivery(service.id), this.retraitService.deliverySoldes(service.id)]);
+    return { soldes, retraits, options: this.retraitService.modes() };
+  }
+
+  @Post('livraison/retraits')
+  @Roles('GESTIONNAIRE_LIVRAISON')
+  @HttpCode(201)
+  async retraitLivraison(@Body() body: { montant?: number; mode?: string; telephone?: string }, @CurrentUser() user: CurrentUserClaims) {
+    const { service } = await this.livraisonService.managerContext(user.id);
+    return this.retraitService.requestForDelivery(user.id, service.id, body);
+  }
+
+  @Post('livraison/retraits/:id/actualiser')
+  @Roles('GESTIONNAIRE_LIVRAISON')
+  @HttpCode(200)
+  async actualiserRetraitLivraison(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserClaims) {
+    const { service } = await this.livraisonService.managerContext(user.id);
+    return this.retraitService.refresh(user.id, id, service.id);
   }
 
   private publicTransaction<T extends { paymentToken?: unknown; notifyToken?: unknown }>(transaction: T) {
