@@ -22,18 +22,25 @@ export type GrilleLivraison = {
   provisoire: boolean;
 };
 
+/** Grille « Livraison du colis » de Miabé Livreur (Lomé, catalogue 2026), en km entiers. */
 export const GRILLE_PAR_DEFAUT: GrilleLivraison = {
   tranches: [
-    { jusquaKm: 3, jour: 500, nuit: 700 },
-    { jusquaKm: 6, jour: 800, nuit: 1000 },
-    { jusquaKm: 10, jour: 1200, nuit: 1500 },
+    { jusquaKm: 6, jour: 500, nuit: 700 },
+    { jusquaKm: 11, jour: 1000, nuit: 1200 },
+    { jusquaKm: 12, jour: 1200, nuit: 1400 },
+    { jusquaKm: 16, jour: 1500, nuit: 1700 },
+    { jusquaKm: 21, jour: 2000, nuit: 2200 },
+    { jusquaKm: 22, jour: 2200, nuit: 2200 },
+    { jusquaKm: 25, jour: 2500, nuit: 2700 },
+    { jusquaKm: 30, jour: 3000, nuit: 3200 },
   ],
-  parKmAuDela: { jour: 100, nuit: 150 },
-  distanceMaxKm: 40,
+  parKmAuDela: { jour: 100, nuit: 100 },
+  distanceMaxKm: 30,
   nuitDebut: 21,
   nuitFin: 6,
   fraisOrionJour: 100,
   fraisOrionNuit: 150,
+  // Les frais de récupération du colis (qui s'ajoutent) ne sont pas encore connus.
   provisoire: true,
 };
 
@@ -102,7 +109,9 @@ export function isNight(grille: GrilleLivraison, at: Date) {
     : hour >= grille.nuitDebut && hour < grille.nuitFin;
 }
 
-export function priceFor(grille: GrilleLivraison, km: number, night: boolean) {
+/** Les grilles sont en km entiers : la distance est arrondie au km le plus proche (6,4 km → 6 km). */
+export function priceFor(grille: GrilleLivraison, distanceKm: number, night: boolean) {
+  const km = Math.round(distanceKm);
   if (km > grille.distanceMaxKm) {
     throw new BadRequestException(`La livraison est limitée à ${grille.distanceMaxKm} km. Choisissez le retrait en boutique.`);
   }

@@ -18,12 +18,13 @@ describe('tarif de livraison', () => {
     expect(routeKm([marche, universite], baguida)).toBeGreaterThan(routeKm([marche], baguida) + 3);
   });
 
-  it('applique la tranche, la nuit et la part Orion', () => {
+  it('applique la grille Miabé en km entiers, la nuit et la part Orion', () => {
     expect(priceFor(GRILLE_PAR_DEFAUT, 2, false)).toEqual({ fraisService: 500, fraisOrion: 100, total: 600 });
-    expect(priceFor(GRILLE_PAR_DEFAUT, 4.2, true)).toEqual({ fraisService: 1000, fraisOrion: 150, total: 1150 });
-    // 12,3 km de jour : 1200 + 3 km entamés × 100
-    expect(priceFor(GRILLE_PAR_DEFAUT, 12.3, false).fraisService).toBe(1500);
-    expect(() => priceFor(GRILLE_PAR_DEFAUT, 41, false)).toThrow('40 km');
+    expect(priceFor(GRILLE_PAR_DEFAUT, 6.4, false).fraisService).toBe(500); // arrondi à 6 km
+    expect(priceFor(GRILLE_PAR_DEFAUT, 6.5, false).fraisService).toBe(1000); // arrondi à 7 km
+    expect(priceFor(GRILLE_PAR_DEFAUT, 12, true)).toEqual({ fraisService: 1400, fraisOrion: 150, total: 1550 });
+    expect(priceFor(GRILLE_PAR_DEFAUT, 29.6, true).fraisService).toBe(3200);
+    expect(() => priceFor(GRILLE_PAR_DEFAUT, 30.6, false)).toThrow('30 km');
   });
 
   it('reconnaît la nuit à Lomé, à cheval sur minuit', () => {
