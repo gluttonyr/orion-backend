@@ -62,6 +62,8 @@ export class CreateLivraison20261220000000 implements MigrationInterface {
         "recupereeAt" timestamp,
         "enRouteAt" timestamp,
         "livreeAt" timestamp,
+        "codeRemise" character varying(6),
+        "tentativesCode" integer NOT NULL DEFAULT 0,
         "createdAt" timestamp NOT NULL DEFAULT now(),
         "updatedAt" timestamp NOT NULL DEFAULT now(),
         CONSTRAINT "PK_livraison_id" PRIMARY KEY ("id"),

@@ -119,4 +119,17 @@ export class LivraisonController {
   async advance(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Body() body: { statut?: unknown }) {
     return this.livraisons.advance(await this.livraisons.courierContext(user.id), id, body?.statut);
   }
+
+  /** Remise au client : contenu du QR scanné ou code à 6 chiffres. */
+  @Post('livreur/livraisons/:id/remise')
+  @Roles('LIVREUR')
+  async handOver(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Body() body: { code?: unknown }) {
+    return this.livraisons.handOver(await this.livraisons.courierContext(user.id), id, body?.code);
+  }
+
+  // --- Client
+  @Get('livraison/mes-livraisons')
+  async customerDeliveries(@CurrentUser() user: CurrentUserClaims) {
+    return this.livraisons.customerDeliveries(user.id);
+  }
 }

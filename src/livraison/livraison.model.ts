@@ -57,6 +57,14 @@ export class Livraison {
   @Column({ type: 'timestamp', nullable: true })
   livreeAt!: Date | null;
 
+  /** Code à 6 chiffres que le client montre (QR ou chiffres) et que le livreur scanne pour confirmer la remise. */
+  @Column({ type: 'varchar', length: 6, nullable: true, select: false })
+  codeRemise!: string | null;
+
+  /** Essais de code faux ; au-delà de la limite le livreur doit passer par son gestionnaire. */
+  @Column({ type: 'integer', default: 0 })
+  tentativesCode!: number;
+
   @CreateDateColumn()
   createdAt!: Date;
 

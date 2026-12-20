@@ -2,8 +2,11 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, IsNull } from 'typeorm';
 import * as bcrypt from 'bcrypt';
+import * as QRCode from 'qrcode';
+import { randomInt } from 'crypto';
 import { Utilisateur, UserRole } from '../utilisateur/utilisateur.model';
 import { Vente } from '../vente/vente.model';
+import { VenteRemise } from '../vente/vente-remise.model';
 import { NotificationService } from '../notification/notification.service';
 import { MailService, deliveryEmail } from '../mail/mail.service';
 import { ServiceLivraison } from './service-livraison.model';
@@ -27,6 +30,12 @@ const IN_PROGRESS: LivraisonStatut[] = ['attribuee', 'recuperee', 'en_route'];
 const COURIER_STEPS: Partial<Record<LivraisonStatut, LivraisonStatut>> = { attribuee: 'recuperee', recuperee: 'en_route' };
 
 type ShopRow = { venteId: number; id: number; nom: string; adresse: string | null; localisation: string | null };
+
+/** Préfixe du QR de remise d'une livraison : ORION-LIVRAISON:<id livraison>:<code>. */
+const QR_PREFIX = 'ORION-LIVRAISON';
+/** Au-delà, le code est bloqué : le livreur appelle son gestionnaire (évite de deviner le code). */
+const MAX_CODE_TRIES = 5;
+const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, '0');
 
 const text = (value: unknown, max: number) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -130,7 +139,7 @@ export class LivraisonService {
         .where('sale.id = :saleId', { saleId }).getOne();
       if (!sale || sale.modeLivraison !== 'livraison') return;
       const insert = await this.dataSource.createQueryBuilder().insert().into(Livraison)
-        .values({ venteId: sale.id, statut: 'a_attribuer', adresse: sale.adresseLivraison, frais: 0, serviceLivraisonId: null, livreurId: null })
+        .values({ venteId: sale.id, statut: 'a_attribuer', adresse: sale.adresseLivraison, frais: 0, serviceLivraisonId: null, livreurId: null, codeRemise: newCode() })
         .orIgnore().returning(['id']).execute();
       const created = insert.identifiers[0]?.id as number | undefined;
       if (!created) return; // déjà créée (webhook rejoué)
@@ -362,10 +371,96 @@ export class LivraisonService {
     const changes: Partial<Livraison> = next === 'recuperee' ? { statut: 'recuperee', recupereeAt: now } : { statut: 'en_route', enRouteAt: now };
     const result = await this.dataSource.getRepository(Livraison).update({ id, livreurId: ctx.livreur.id, statut: delivery.statut }, changes);
     if (!result.affected) throw new ConflictException('La livraison a changé entre-temps.');
-    return (await this.describe([{ ...delivery, ...changes } as Livraison]))[0];
+    const [view] = await this.describe([{ ...delivery, ...changes } as Livraison]);
+    if (next === 'en_route') await this.notifyCustomer(delivery, `livraison-${id}-en-route`, 'delivery_on_way', 'Votre livreur arrive',
+      `${ctx.user.prenom} est en route avec votre commande ${view.commande.reference}. À son arrivée, montrez-lui le code de remise affiché dans « Mes commandes ».`);
+    return view;
+  }
+
+  /**
+   * Remise au client : le livreur scanne le QR du client (ou tape ses 6 chiffres). La livraison passe à « livrée »,
+   * les frais entrent dans la caisse du service et l'argent des vendeurs est débloqué, car le client a bien reçu sa commande.
+   */
+  async handOver(ctx: CourierContext, id: number, raw: unknown) {
+    const input = typeof raw === 'string' ? raw.trim() : '';
+    let code = input.replace(/\s/g, '');
+    if (input.startsWith(`${QR_PREFIX}:`)) {
+      const [, qrId, qrCode] = input.split(':');
+      if (Number(qrId) !== id) throw new BadRequestException('Ce QR concerne une autre commande. Vérifiez que vous êtes chez le bon client.');
+      code = qrCode ?? '';
+    }
+    if (!/^\d{6}$/.test(code)) throw new BadRequestException('Scannez le QR du client ou tapez les 6 chiffres de son code.');
+    const repo = this.dataSource.getRepository(Livraison);
+    const delivery = await repo.createQueryBuilder('livraison').addSelect('livraison.codeRemise')
+      .where('livraison.id = :id AND livraison.livreurId = :livreurId', { id, livreurId: ctx.livreur.id }).getOne();
+    if (!delivery) throw new NotFoundException('Livraison introuvable.');
+    if (delivery.statut === 'livree') throw new ConflictException('Cette livraison est déjà confirmée.');
+    if (delivery.statut !== 'recuperee' && delivery.statut !== 'en_route') throw new BadRequestException('Récupérez d’abord le colis à la boutique.');
+    if (delivery.tentativesCode >= MAX_CODE_TRIES) throw new ForbiddenException('Trop de codes faux pour cette livraison. Appelez votre gestionnaire.');
+    if (!delivery.codeRemise || delivery.codeRemise !== code) {
+      await repo.increment({ id }, 'tentativesCode', 1);
+      const left = MAX_CODE_TRIES - delivery.tentativesCode - 1;
+      throw new BadRequestException(left > 0 ? `Code incorrect. Encore ${left} essai${left > 1 ? 's' : ''}.` : 'Code incorrect. Le code est maintenant bloqué : appelez votre gestionnaire.');
+    }
+    const now = new Date();
+    const released = await this.dataSource.transaction(async (manager) => {
+      const result = await manager.update(Livraison, { id, livreurId: ctx.livreur.id, statut: delivery.statut }, { statut: 'livree', livreeAt: now, codeRemise: null });
+      if (!result.affected) throw new ConflictException('La livraison a changé entre-temps.');
+      const remises = await manager.find(VenteRemise, { where: { venteId: delivery.venteId, statut: 'bloquee' } });
+      if (remises.length) await manager.update(VenteRemise, { id: In(remises.map((remise) => remise.id)), statut: 'bloquee' }, { statut: 'liberee', qrTokenHash: null, dateRemise: now });
+      return remises;
+    });
+    const [view] = await this.describe([{ ...delivery, statut: 'livree', livreeAt: now } as Livraison]);
+    const sale = await this.dataSource.getRepository(Vente).findOne({ where: { id: delivery.venteId } });
+    try {
+      if (sale?.utilisateurId) for (const remise of released) await this.notifications.notifyHandoverConfirmed(sale.id, sale.utilisateurId, remise.commercantId, remise.montant);
+      await this.notifyCustomer(delivery, `livraison-${id}-livree`, 'delivery_done', 'Commande livrée', `Votre commande ${view.commande.reference} est livrée. Merci d’avoir choisi Orion !`);
+      const managers = await this.dataSource.getRepository(Utilisateur).find({ where: { role: UserRole.GESTIONNAIRE_LIVRAISON, serviceLivraisonId: ctx.service.id } });
+      for (const manager of managers) await this.notifications.notifyDeliveryEvent(manager.id, `livraison-${id}-livree`, 'delivery_done', 'Livraison terminée',
+        `${ctx.user.prenom} ${ctx.user.nom} a livré la commande ${view.commande.reference}.`, id);
+    } catch (error) {
+      this.logger.warn(`Notifications de remise non envoyées : ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return view;
+  }
+
+  // ---------------------------------------------------------------- client
+
+  /** Livraisons du client connecté, avec le code de remise à montrer au livreur tant que la commande n'est pas livrée. */
+  async customerDeliveries(userId: number) {
+    const deliveries = await this.dataSource.getRepository(Livraison).createQueryBuilder('livraison').addSelect('livraison.codeRemise')
+      .innerJoin(Vente, 'sale', 'sale.id = livraison.venteId')
+      .where('sale.utilisateurId = :userId AND livraison.statut <> :annulee', { userId, annulee: 'annulee' })
+      .orderBy('livraison.createdAt', 'DESC').take(50).getMany();
+    const views = await this.describe(deliveries, true);
+    const serviceIds = [...new Set(deliveries.map((delivery) => delivery.serviceLivraisonId).filter((value): value is number => Boolean(value)))];
+    const services = serviceIds.length ? await this.dataSource.getRepository(ServiceLivraison).find({ where: { id: In(serviceIds) } }) : [];
+    return Promise.all(deliveries.map(async (delivery, index) => {
+      const view = views[index];
+      const service = services.find((item) => item.id === delivery.serviceLivraisonId);
+      // Le code n'apparaît qu'une fois un livreur choisi : avant, personne ne peut venir le scanner.
+      const showCode = Boolean(delivery.codeRemise) && IN_PROGRESS.includes(delivery.statut);
+      const qrContent = showCode ? `${QR_PREFIX}:${delivery.id}:${delivery.codeRemise}` : null;
+      return {
+        id: delivery.id, venteId: delivery.venteId, reference: view.commande.reference, statut: delivery.statut, dates: view.dates,
+        service: service ? { nom: service.nom, logo: service.logo, telephone: service.telephone } : null,
+        livreur: view.livreur,
+        codeRemise: showCode ? delivery.codeRemise : null,
+        qrDataUrl: qrContent ? await QRCode.toDataURL(qrContent, { errorCorrectionLevel: 'M', margin: 2, width: 320 }) : null,
+      };
+    }));
   }
 
   // ---------------------------------------------------------------- outils
+
+  private async notifyCustomer(delivery: Livraison, eventKey: string, type: string, title: string, message: string) {
+    try {
+      const sale = await this.dataSource.getRepository(Vente).findOne({ where: { id: delivery.venteId } });
+      if (sale?.utilisateurId) await this.notifications.notifyDeliveryEvent(sale.utilisateurId, eventKey, type, title, message, delivery.id);
+    } catch (error) {
+      this.logger.warn(`Notification client non envoyée : ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   private async mine(ctx: ManagerContext, id: number) {
     const delivery = await this.dataSource.getRepository(Livraison).findOne({ where: { id, serviceLivraisonId: ctx.service.id } });
