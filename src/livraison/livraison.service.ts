@@ -345,7 +345,7 @@ export class LivraisonService {
     const deliveries = await this.dataSource.getRepository(Livraison).find({
       where: { livreurId: ctx.livreur.id, statut: In([...IN_PROGRESS, 'livree']) }, order: { updatedAt: 'DESC' }, take: 50,
     });
-    return { livreur: this.courierView(ctx.livreur), livraisons: await this.describe(deliveries) };
+    return { livreur: this.courierView({ ...ctx.livreur, utilisateur: ctx.user }), livraisons: await this.describe(deliveries) };
   }
 
   async setAvailability(ctx: CourierContext, available: unknown) {
