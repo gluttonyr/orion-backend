@@ -25,6 +25,13 @@ export class Boutique {
     @Column({ nullable: true })
     logo?: string;
 
+    /** Point exact de la boutique sur la carte : départ des livreurs et calcul du prix de livraison. */
+    @Column({ type: 'double precision', nullable: true })
+    latitude?: number | null;
+
+    @Column({ type: 'double precision', nullable: true })
+    longitude?: number | null;
+
     @Column({ type: 'boolean', default: true })
     active!: boolean;
 

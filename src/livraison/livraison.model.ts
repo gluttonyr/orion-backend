@@ -35,9 +35,23 @@ export class Livraison {
   @Column({ type: 'text', nullable: true })
   adresse!: string | null;
 
-  /** Frais de livraison payés par le client, en XOF (0 tant que la tarification au km n'est pas active). */
+  /** Point de livraison choisi sur la carte. */
+  @Column({ type: 'double precision', nullable: true })
+  latitude!: number | null;
+
+  @Column({ type: 'double precision', nullable: true })
+  longitude!: number | null;
+
+  @Column({ type: 'float', nullable: true })
+  distanceKm!: number | null;
+
+  /** Part du service de livraison, en XOF : entre dans sa caisse à la remise. */
   @Column({ type: 'integer', default: 0 })
   frais!: number;
+
+  /** Part Orion ajoutée au prix payé par le client (déjà créditée à la plateforme au paiement). */
+  @Column({ type: 'integer', default: 0 })
+  fraisOrion!: number;
 
   @Column({ type: 'timestamp', nullable: true })
   priseEnChargeAt!: Date | null;

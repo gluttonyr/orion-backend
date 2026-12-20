@@ -34,6 +34,24 @@ export class Vente {
   @Column({ type: 'varchar', length: 20, default: 'retrait' })
   modeLivraison!: 'retrait' | 'livraison';
 
+  /** Point de livraison choisi sur la carte. */
+  @Column({ type: 'double precision', nullable: true, select: false })
+  livraisonLatitude!: number | null;
+
+  @Column({ type: 'double precision', nullable: true, select: false })
+  livraisonLongitude!: number | null;
+
+  /** Distance estimée par la route, boutiques → client. */
+  @Column({ type: 'float', nullable: true })
+  distanceKm!: number | null;
+
+  /** Frais de livraison payés par le client (inclus dans prix_total) : part du service + part Orion. */
+  @Column({ type: 'integer', default: 0 })
+  fraisLivraison!: number;
+
+  @Column({ type: 'integer', default: 0 })
+  fraisOrion!: number;
+
   @Column({ type: 'integer', nullable: true })
   liveSessionId!: number | null;
 

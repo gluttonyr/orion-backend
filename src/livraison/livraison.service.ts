@@ -13,6 +13,8 @@ import { ServiceLivraison } from './service-livraison.model';
 import { Livreur, type LivreurStatut } from './livreur.model';
 import { Livraison, type LivraisonStatut } from './livraison.model';
 import { computeSoldesLivraison } from './livraison-balance';
+import { ParametrePlateforme } from '../plateforme/parametre-plateforme.model';
+import { GRILLE_PAR_DEFAUT, isNight, mapsLink, pointFromMapsLink, priceFor, routeKm, validateGrille, type GrilleLivraison, type Point } from './tarif-livraison';
 
 export type ManagerContext = { user: Utilisateur; service: ServiceLivraison };
 export type CourierContext = { user: Utilisateur; service: ServiceLivraison; livreur: Livreur };
@@ -29,7 +31,15 @@ const IN_PROGRESS: LivraisonStatut[] = ['attribuee', 'recuperee', 'en_route'];
 /** Étapes que le livreur déclare lui-même ; « livree » viendra du scan du QR. */
 const COURIER_STEPS: Partial<Record<LivraisonStatut, LivraisonStatut>> = { attribuee: 'recuperee', recuperee: 'en_route' };
 
-type ShopRow = { venteId: number; id: number; nom: string; adresse: string | null; localisation: string | null };
+type ShopRow = { venteId: number; id: number; nom: string; adresse: string | null; localisation: string | null; latitude: number | null; longitude: number | null };
+
+/** Point d'une boutique : celui placé sur la carte, sinon celui de son lien Google Maps. */
+const shopPoint = (row: { latitude?: number | null; longitude?: number | null; localisation?: string | null }): Point | null =>
+  row.latitude != null && row.longitude != null ? { latitude: Number(row.latitude), longitude: Number(row.longitude) } : pointFromMapsLink(row.localisation);
+
+export type DeliveryQuote = {
+  distanceKm: number; nuit: boolean; fraisService: number; fraisOrion: number; total: number; grilleProvisoire: boolean;
+};
 
 /** Préfixe du QR de remise d'une livraison : ORION-LIVRAISON:<id livraison>:<code>. */
 const QR_PREFIX = 'ORION-LIVRAISON';
@@ -126,6 +136,47 @@ export class LivraisonService {
     return { id: user.id, prenom: user.prenom, nom: user.nom, email: user.email, telephone: user.contact };
   }
 
+  // ---------------------------------------------------------------- prix de livraison
+
+  async getGrille(): Promise<GrilleLivraison> {
+    const row = await this.dataSource.getRepository(ParametrePlateforme).findOne({ where: { id: 1 } });
+    return row?.grilleLivraison ? { ...GRILLE_PAR_DEFAUT, ...(row.grilleLivraison as Partial<GrilleLivraison>) } : GRILLE_PAR_DEFAUT;
+  }
+
+  /** Enregistrée par l'administration Orion ; s'applique aux commandes suivantes. */
+  async setGrille(input: Record<string, unknown>) {
+    const grille = validateGrille(input ?? {});
+    const repo = this.dataSource.getRepository(ParametrePlateforme);
+    if (await repo.findOne({ where: { id: 1 } })) await repo.update(1, { grilleLivraison: grille });
+    else await repo.save({ id: 1, commissionPourcentage: 5, grilleLivraison: grille });
+    return grille;
+  }
+
+  /**
+   * Prix d'une livraison : distance par la route depuis les boutiques des produits jusqu'au point du client,
+   * tarif du service (grille jour/nuit) + part Orion. Refusé si une boutique n'est pas encore placée sur la carte.
+   */
+  async quote(produitIds: number[], customer: Point, at = new Date()): Promise<DeliveryQuote> {
+    const ids = [...new Set(produitIds.map(Number))].filter((id) => Number.isSafeInteger(id) && id > 0);
+    if (!ids.length) throw new BadRequestException('Aucun produit à livrer.');
+    const shops = await this.dataSource.query(
+      `SELECT DISTINCT b.id AS id, b.nom AS nom, b.location AS localisation, b.latitude AS latitude, b.longitude AS longitude
+         FROM boutique_produit bp JOIN boutique b ON b.id = bp."boutiqueId" WHERE bp."produitId" = ANY($1)`,
+      [ids],
+    ) as Array<{ id: number; nom: string; localisation: string | null; latitude: number | null; longitude: number | null }>;
+    if (!shops.length) throw new BadRequestException('La boutique de ces produits est introuvable : choisissez le retrait.');
+    const points: Point[] = [];
+    for (const shop of shops) {
+      const point = shopPoint(shop);
+      if (!point) throw new BadRequestException(`La boutique « ${shop.nom} » n’a pas encore placé son adresse sur la carte. Choisissez le retrait pour cette commande.`);
+      points.push(point);
+    }
+    const grille = await this.getGrille();
+    const distanceKm = routeKm(points, customer);
+    const nuit = isNight(grille, at);
+    return { distanceKm, nuit, ...priceFor(grille, distanceKm, nuit), grilleProvisoire: grille.provisoire };
+  }
+
   // ---------------------------------------------------------------- arrivée des commandes
 
   /**
@@ -135,11 +186,16 @@ export class LivraisonService {
   async onOrderPaid(saleId: number) {
     try {
       const sale = await this.dataSource.getRepository(Vente).createQueryBuilder('sale')
-        .addSelect(['sale.adresseLivraison', 'sale.clientPrenom', 'sale.clientNom'])
+        .addSelect(['sale.adresseLivraison', 'sale.clientPrenom', 'sale.clientNom', 'sale.livraisonLatitude', 'sale.livraisonLongitude'])
         .where('sale.id = :saleId', { saleId }).getOne();
       if (!sale || sale.modeLivraison !== 'livraison') return;
       const insert = await this.dataSource.createQueryBuilder().insert().into(Livraison)
-        .values({ venteId: sale.id, statut: 'a_attribuer', adresse: sale.adresseLivraison, frais: 0, serviceLivraisonId: null, livreurId: null, codeRemise: newCode() })
+        .values({
+          venteId: sale.id, statut: 'a_attribuer', adresse: sale.adresseLivraison,
+          latitude: sale.livraisonLatitude, longitude: sale.livraisonLongitude, distanceKm: sale.distanceKm,
+          frais: Math.max(0, (sale.fraisLivraison ?? 0) - (sale.fraisOrion ?? 0)), fraisOrion: sale.fraisOrion ?? 0,
+          serviceLivraisonId: null, livreurId: null, codeRemise: newCode(),
+        })
         .orIgnore().returning(['id']).execute();
       const created = insert.identifiers[0]?.id as number | undefined;
       if (!created) return; // déjà créée (webhook rejoué)
@@ -445,6 +501,7 @@ export class LivraisonService {
         id: delivery.id, venteId: delivery.venteId, reference: view.commande.reference, statut: delivery.statut, dates: view.dates,
         service: service ? { nom: service.nom, logo: service.logo, telephone: service.telephone } : null,
         livreur: view.livreur,
+        frais: delivery.frais + delivery.fraisOrion, distanceKm: delivery.distanceKm,
         codeRemise: showCode ? delivery.codeRemise : null,
         qrDataUrl: qrContent ? await QRCode.toDataURL(qrContent, { errorCorrectionLevel: 'M', margin: 2, width: 320 }) : null,
       };
@@ -479,7 +536,7 @@ export class LivraisonService {
     const courierIds = [...new Set(deliveries.map((delivery) => delivery.livreurId).filter((value): value is number => Boolean(value)))];
     const couriers = courierIds.length ? await this.dataSource.getRepository(Livreur).find({ where: { id: In(courierIds) }, relations: { utilisateur: true } }) : [];
     const shopRows = sales.length ? await this.dataSource.query(
-      `SELECT DISTINCT vp."venteId" AS "venteId", b.id AS id, b.nom AS nom, b.address AS adresse, b.location AS localisation
+      `SELECT DISTINCT vp."venteId" AS "venteId", b.id AS id, b.nom AS nom, b.address AS adresse, b.location AS localisation, b.latitude AS latitude, b.longitude AS longitude
          FROM vente_produit vp JOIN boutique_produit bp ON bp."produitId" = vp."produitId" JOIN boutique b ON b.id = bp."boutiqueId"
         WHERE vp."venteId" = ANY($1)`,
       [sales.map((sale) => sale.id)],
@@ -491,7 +548,10 @@ export class LivraisonService {
         id: delivery.id,
         statut: delivery.statut,
         frais: delivery.frais,
+        fraisOrion: delivery.fraisOrion,
+        distanceKm: delivery.distanceKm,
         adresse: delivery.adresse,
+        point: delivery.latitude != null && delivery.longitude != null ? { latitude: delivery.latitude, longitude: delivery.longitude } : null,
         serviceLivraisonId: delivery.serviceLivraisonId,
         dates: { creee: delivery.createdAt, priseEnCharge: delivery.priseEnChargeAt, attribuee: delivery.attribueeAt, recuperee: delivery.recupereeAt, enRoute: delivery.enRouteAt, livree: delivery.livreeAt },
         commande: {
@@ -506,7 +566,10 @@ export class LivraisonService {
         },
         /** Où récupérer le colis (adresse et lien Maps de chaque boutique concernée). */
         boutiques: shopRows.filter((row) => Number(row.venteId) === delivery.venteId)
-          .map((row) => ({ id: Number(row.id), nom: row.nom, adresse: row.adresse, localisation: row.localisation })),
+          .map((row) => {
+            const point = shopPoint(row);
+            return { id: Number(row.id), nom: row.nom, adresse: row.adresse, localisation: point ? mapsLink(point) : row.localisation, point };
+          }),
         livreur: courier ? { id: courier.id, nom: `${courier.utilisateur.prenom} ${courier.utilisateur.nom}`.trim(), telephone: courier.utilisateur.contact } : null,
       };
     });

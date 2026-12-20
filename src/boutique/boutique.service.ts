@@ -1,3 +1,4 @@
+import { readPoint } from '../livraison/tarif-livraison';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { BoutiqueRepository } from './boutique.repository';
 import { Boutique } from './boutique.model';
@@ -36,6 +37,7 @@ export class BoutiqueService {
     const count = await this.boutiqueRepository.countBoutiquesByOwner(proprietaireId);
     if (count >= 1) throw new BadRequestException('Vous ne pouvez gérer qu’une boutique par compte.');
     await this.plans.assertCanCreateStore(proprietaireId);
+    this.normalizePoint(data);
     data.dateCreation = new Date(); // auto date
     data.proprietaireId = proprietaireId;
     return this.boutiqueRepository.createBoutique(data);
@@ -157,7 +159,16 @@ export class BoutiqueService {
     if (boutique.proprietaireId !== ownerId) throw new ForbiddenException('Tu ne peux modifier que ta propre boutique.');
     if (data.category !== undefined && data.category.trim() !== boutique.category) await this.assertCategoryExists(data.category);
     delete data.proprietaireId;
+    this.normalizePoint(data);
     return this.boutiqueRepository.updateBoutique(boutique.id, data);
+  }
+
+  /** Point de la boutique sur la carte (envoyé en texte par les formulaires multipart). Vide : point retiré. */
+  private normalizePoint(data: Partial<Boutique>) {
+    if (!('latitude' in data) && !('longitude' in data)) return;
+    const point = readPoint(data.latitude, data.longitude);
+    data.latitude = point?.latitude ?? null;
+    data.longitude = point?.longitude ?? null;
   }
 
   private async assertCategoryExists(category?: string) {

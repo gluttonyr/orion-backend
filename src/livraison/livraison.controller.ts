@@ -7,6 +7,7 @@ import { Roles } from '../auth/roles.decorator';
 import { CurrentUser, type CurrentUserClaims } from '../auth/current-user.decorator';
 import { AdminGuard } from '../admin/admin.guard';
 import { getUploadRoot } from '../upload/upload-root';
+import { readPoint } from './tarif-livraison';
 import { DELIVERY_FILTERS, LivraisonService, type DeliveryFilter } from './livraison.service';
 
 const logoUpload = FileInterceptor('logo', {
@@ -125,6 +126,24 @@ export class LivraisonController {
   @Roles('LIVREUR')
   async handOver(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Body() body: { code?: unknown }) {
     return this.livraisons.handOver(await this.livraisons.courierContext(user.id), id, body?.code);
+  }
+
+  // --- Prix de livraison
+  @Get('admin/tarif-livraison')
+  @UseGuards(AdminGuard)
+  grille() { return this.livraisons.getGrille(); }
+
+  @Patch('admin/tarif-livraison')
+  @UseGuards(AdminGuard)
+  setGrille(@Body() body: Record<string, unknown>) { return this.livraisons.setGrille(body); }
+
+  /** Devis affiché au client avant de payer ; le paiement recalcule le même prix côté serveur. */
+  @Post('livraison/devis')
+  quote(@Body() body: { produitIds?: unknown; latitude?: unknown; longitude?: unknown }) {
+    const point = readPoint(body?.latitude, body?.longitude);
+    if (!point) throw new BadRequestException('Placez votre point de livraison sur la carte.');
+    if (!Array.isArray(body?.produitIds)) throw new BadRequestException('Aucun produit à livrer.');
+    return this.livraisons.quote(body.produitIds as number[], point);
   }
 
   // --- Client
