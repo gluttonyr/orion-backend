@@ -5,6 +5,7 @@ import { PasswordResetService } from "./password-reset.service";
 import { JwtService } from "@nestjs/jwt";
 import { Public } from "../auth/public.decorator";
 import { Roles } from "../auth/roles.decorator";
+import { CurrentUser, type CurrentUserClaims } from "../auth/current-user.decorator";
 
 @Controller('utilisateur')
 export class UtilisateurController {
@@ -51,6 +52,13 @@ export class UtilisateurController {
   }
 
   // GET ALL USERS
+  /** Première connexion d'un gestionnaire de livraison : il choisit son propre mot de passe. */
+  @Post('mot-de-passe-initial')
+  @HttpCode(200)
+  setInitialPassword(@CurrentUser() user: CurrentUserClaims, @Body() body: { motDePasse?: unknown }) {
+    return this.userService.setInitialPassword(user.id, body?.motDePasse);
+  }
+
   @Get()
   @Roles('ADMIN')
   async findAll(@Headers('authorization') authorization: string) { await this.requireAdmin(authorization); return this.userService.findAll();}

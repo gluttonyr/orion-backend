@@ -57,4 +57,8 @@ export class Utilisateur {
   @Column({ type: 'integer', nullable: true })
   serviceLivraisonId!: number | null;
 
+  /** Mot de passe provisoire donné par l'administrateur : à remplacer à la première connexion (gestionnaires de livraison). */
+  @Column({ type: 'boolean', default: false })
+  doitChangerMotDePasse!: boolean;
+
 }

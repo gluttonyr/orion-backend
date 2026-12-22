@@ -32,12 +32,14 @@ export class BoutiqueService {
 
   async create(data: Partial<Boutique>, token?: string) {
     const proprietaireId = await this.getOwnerId(token);
-    if (!data.address?.trim()) throw new BadRequestException('L’adresse de la boutique est obligatoire.');
+    this.normalizePoint(data);
+    // La boutique est placée sur la carte (les livreurs partent de ce point) ; l'adresse vient du nom du lieu choisi.
+    if (data.latitude == null || data.longitude == null) throw new BadRequestException('Placez votre boutique sur la carte avant de la créer.');
+    if (!data.address?.trim()) data.address = `Position GPS ${data.latitude}, ${data.longitude}`;
     await this.assertCategoryExists(data.category);
     const count = await this.boutiqueRepository.countBoutiquesByOwner(proprietaireId);
     if (count >= 1) throw new BadRequestException('Vous ne pouvez gérer qu’une boutique par compte.');
     await this.plans.assertCanCreateStore(proprietaireId);
-    this.normalizePoint(data);
     data.dateCreation = new Date(); // auto date
     data.proprietaireId = proprietaireId;
     return this.boutiqueRepository.createBoutique(data);

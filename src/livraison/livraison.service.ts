@@ -594,7 +594,10 @@ export class LivraisonService {
     };
   }
 
-  /** Crée un compte de connexion (gestionnaire ou livreur) dont le mot de passe est choisi par celui qui le crée. */
+  /**
+   * Crée un compte de connexion. Livreur : mot de passe choisi par son gestionnaire. Gestionnaire : mot de passe
+   * provisoire donné par l'administrateur, que le gestionnaire remplace à sa première connexion.
+   */
   private async createAccount(manager: EntityManager, input: AccountInput, role: UserRole, serviceId: number) {
     const prenom = text(input.prenom, 80);
     const nom = text(input.nom, 80);
@@ -609,6 +612,7 @@ export class LivraisonService {
     try {
       return await manager.save(Utilisateur, manager.create(Utilisateur, {
         prenom, nom, email, contact: telephone, role, serviceLivraisonId: serviceId,
+        doitChangerMotDePasse: role === UserRole.GESTIONNAIRE_LIVRAISON,
         password: await bcrypt.hash(input.motDePasse, await bcrypt.genSalt()),
       }));
     } catch (error) {

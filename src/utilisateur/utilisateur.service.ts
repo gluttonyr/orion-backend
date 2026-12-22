@@ -167,6 +167,19 @@ export class UtilisateurService implements OnModuleInit {
       user: userWithoutPassword,};
   }
 
+  /** Première connexion : le compte remplace son mot de passe provisoire par le sien. */
+  async setInitialPassword(userId: number, rawPassword: unknown) {
+    if (typeof rawPassword !== 'string' || rawPassword.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
+    const user = await this.repo.findOne({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('Compte introuvable. Reconnectez-vous.');
+    if (!user.doitChangerMotDePasse) throw new BadRequestException('Votre mot de passe est déjà défini. Utilisez « Mot de passe oublié » pour le changer.');
+    if (await bcrypt.compare(rawPassword, user.password)) throw new BadRequestException('Choisissez un mot de passe différent du mot de passe provisoire.');
+    user.password = await bcrypt.hash(rawPassword, await bcrypt.genSalt());
+    user.doitChangerMotDePasse = false;
+    await this.repo.save(user);
+    return { ok: true };
+  }
+
   // FIND ALL
   async findAll() {
     const users = await this.repo.find();
