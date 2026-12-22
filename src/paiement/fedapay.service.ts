@@ -576,7 +576,11 @@ export class FedaPayService {
       if (status === 'approved' || status === 'transferred') {
         return this.dataSource.transaction(async (manager) => {
           const claim = await manager.update(Transaction, { id: transaction.id, status: TransactionStatus.PENDING }, { status: TransactionStatus.SUCCESS });
-          if (claim.affected) await manager.update(Mission, { id: transaction.missionId, publicationPayee: false }, { publicationPayee: true, statut: StatutMission.OUVERTE, datePublication: new Date() });
+          if (claim.affected) {
+            await manager.update(Mission, { id: transaction.missionId, publicationPayee: false }, { publicationPayee: true, statut: StatutMission.OUVERTE, datePublication: new Date() });
+            // Les frais de publication (500 F) reviennent entièrement à Orion.
+            await this.plateformeFinance.creditCommission(manager, Number(transaction.amount ?? 0));
+          }
           const saved = await manager.findOne(Transaction, { where: { id: transaction.id }, relations: ['mission'] });
           if (!saved) throw new BadRequestException('Transaction de publication introuvable');
           return saved;
@@ -585,7 +589,10 @@ export class FedaPayService {
       if (status === 'refunded') {
         return this.dataSource.transaction(async (manager) => {
           const claim = await manager.update(Transaction, { id: transaction.id, status: TransactionStatus.SUCCESS }, { status: TransactionStatus.REFUNDED });
-          if (claim.affected) await manager.update(Mission, { id: transaction.missionId, publicationPayee: true }, { publicationPayee: false, statut: StatutMission.BROUILLON });
+          if (claim.affected) {
+            await manager.update(Mission, { id: transaction.missionId, publicationPayee: true }, { publicationPayee: false, statut: StatutMission.BROUILLON });
+            await this.plateformeFinance.reverseCommission(manager, Number(transaction.amount ?? 0));
+          }
           return (await manager.findOne(Transaction, { where: { id: transaction.id }, relations: ['mission'] })) ?? transaction;
         });
       }

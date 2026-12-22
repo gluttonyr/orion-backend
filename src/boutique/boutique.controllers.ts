@@ -30,8 +30,6 @@ export class BoutiqueController {
     @UploadedFile() file: Express.Multer.File,
     @Body() body: any,
     @Headers('authorization') authorization: string) {
-    console.log('Create Boutique - Received data:', body);
-    console.log('Create Boutique - Received file:', file);
 
     const data = body.data ? JSON.parse(body.data) : body;
 
@@ -131,9 +129,6 @@ export class BoutiqueController {
   ) {
     const data = body.data ? JSON.parse(body.data) : body;
 
-    console.log('Update Boutique ID:', id);
-    console.log('Received data:', data);
-    console.log('Received file:', file);
 
     let logoPath: string | undefined;
 
