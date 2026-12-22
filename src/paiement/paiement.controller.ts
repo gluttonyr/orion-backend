@@ -10,6 +10,7 @@ import { Public } from '../auth/public.decorator';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser, type CurrentUserClaims } from '../auth/current-user.decorator';
 import { RetraitService } from './retrait.service';
+import { LivraisonService } from '../livraison/livraison.service';
 
 @Controller('paiement')
 export class PaiementController {
@@ -21,6 +22,7 @@ export class PaiementController {
     private readonly transactionService: TransactionService,
     private readonly utilisateurService: UtilisateurService,
     private readonly retraitService: RetraitService,
+    private readonly livraisonService: LivraisonService,
   ) {}
 
   // --- Retraits commerçants (payout FedaPay vers Mobile Money) ---
@@ -47,6 +49,31 @@ export class PaiementController {
   @HttpCode(200)
   actualiserRetrait(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserClaims) {
     return this.retraitService.refresh(user.id, id);
+  }
+
+  // --- Caisse d'un service de livraison (frais des livraisons terminées, retrait par un gestionnaire) ---
+  @Get('livraison/caisse')
+  @Roles('GESTIONNAIRE_LIVRAISON')
+  async caisseLivraison(@CurrentUser() user: CurrentUserClaims) {
+    const { service } = await this.livraisonService.managerContext(user.id);
+    const [retraits, soldes] = await Promise.all([this.retraitService.listDelivery(service.id), this.retraitService.deliverySoldes(service.id)]);
+    return { soldes, retraits, options: this.retraitService.modes() };
+  }
+
+  @Post('livraison/retraits')
+  @Roles('GESTIONNAIRE_LIVRAISON')
+  @HttpCode(201)
+  async retraitLivraison(@Body() body: { montant?: number; mode?: string; telephone?: string }, @CurrentUser() user: CurrentUserClaims) {
+    const { service } = await this.livraisonService.managerContext(user.id);
+    return this.retraitService.requestForDelivery(user.id, service.id, body);
+  }
+
+  @Post('livraison/retraits/:id/actualiser')
+  @Roles('GESTIONNAIRE_LIVRAISON')
+  @HttpCode(200)
+  async actualiserRetraitLivraison(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserClaims) {
+    const { service } = await this.livraisonService.managerContext(user.id);
+    return this.retraitService.refresh(user.id, id, service.id);
   }
 
   private publicTransaction<T extends { paymentToken?: unknown; notifyToken?: unknown }>(transaction: T) {
@@ -98,58 +125,6 @@ export class PaiementController {
     return this.publicTransaction(await this.fedapayService.check(reference));
   }
 
-  // Webhook CinetPay (notify_url). Le nom exact des champs (merchant_transaction_id,
-  // status, notify_token...) reste à confirmer avec la doc "Notification de
-  // transaction" : on tente plusieurs noms plausibles en attendant.
-  @Post('notify')
-  @Public()
-  @HttpCode(200)
-  async notify(@Body() body: any) {
-    console.log('Webhook CinetPay reçu:', body);
+  // Les anciennes routes CinetPay (notify / check) ont été retirées : tous les paiements passent par FedaPay.
 
-    const reference = body?.merchant_transaction_id || body?.cpm_trans_id || body?.transaction_id;
-    if (!reference) {
-      return { received: true };
-    }
-
-    try {
-      const transaction = await this.transactionService.findByReference(reference);
-
-      // Vérification défensive : si CinetPay renvoie le notify_token généré à
-      // l'init, il doit correspondre à celui stocké pour cette transaction.
-      const receivedToken = body?.notify_token || body?.token;
-      if (transaction.notifyToken && receivedToken && receivedToken !== transaction.notifyToken) {
-        console.error('notify_token invalide pour la transaction', reference);
-        return { received: true };
-      }
-
-      // Le webhook ne sert que de déclencheur : confirmPayment revérifie
-      // toujours le statut canonique auprès de CinetPay avant de trancher.
-      await this.cinetpayService.confirmPayment(reference);
-    } catch (e) {
-      console.error('Erreur webhook CinetPay:', e);
-    }
-
-    return { received: true };
-  }
-
-  // Consultée par la page de retour (success_url/failed_url) côté frontend.
-  // Ne se fie jamais à un statut transmis par le client : lit l'état réel en
-  // base (posé par le webhook), avec une revérification CinetPay en secours
-  // si le webhook n'est pas encore arrivé.
-  @Get('check/:reference')
-  @Public()
-  async check(@Param('reference') reference: string) {
-    const transaction = await this.transactionService.findByReference(reference);
-
-    if (transaction.status === TransactionStatus.PENDING) {
-      try {
-        return this.publicTransaction(await this.cinetpayService.confirmPayment(reference));
-      } catch (e) {
-        console.error('Vérification CinetPay indisponible:', e);
-      }
-    }
-
-    return this.publicTransaction(transaction);
-  }
 }

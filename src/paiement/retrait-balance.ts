@@ -48,7 +48,7 @@ export async function computeSoldesRetrait(manager: EntityManager, merchantId: n
 
   const rows = await manager.createQueryBuilder(Retrait, 'retrait')
     .select('retrait.statut', 'statut').addSelect('COALESCE(SUM(retrait.montant), 0)', 'total')
-    .where('retrait.commercantId = :merchantId AND retrait.statut IN (:...statuts)', { merchantId, statuts: ['en_cours', 'envoye'] })
+    .where('retrait.commercantId = :merchantId AND retrait.beneficiaire = \'commercant\' AND retrait.statut IN (:...statuts)', { merchantId, statuts: ['en_cours', 'envoye'] })
     .groupBy('retrait.statut')
     .getRawMany<{ statut: string; total: string }>();
   const enCours = Number(rows.find((row) => row.statut === 'en_cours')?.total ?? 0);

@@ -10,7 +10,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { Webhook } from 'fedapay';
 import { randomUUID } from 'crypto';
-import { DataSource, EntityManager, In } from 'typeorm';
+import { DataSource, EntityManager, In, Not } from 'typeorm';
 import { getProductSellingPrice, Produit } from '../produit/produit.model';
 import { ProduitService } from '../produit/produit.service';
 import { Transaction, TransactionStatus } from '../transaction/transaction.model';
@@ -26,6 +26,8 @@ import { TransactionPurpose } from '../transaction/transaction.model';
 import { NotificationService } from '../notification/notification.service';
 import { PlateformeFinanceService } from '../plateforme/plateforme-finance.service';
 import { Retrait, type RetraitStatut } from './retrait.model';
+import { LivraisonService, type DeliveryQuote } from '../livraison/livraison.service';
+import { mapsLink, pointFromMapsLink, readPoint } from '../livraison/tarif-livraison';
 
 export interface FedaPayCheckoutDto {
   produitIds: number[];
@@ -34,6 +36,11 @@ export interface FedaPayCheckoutDto {
   platform?: 'web' | 'mobile';
   /** Google Maps link chosen at checkout, same format as a store location. Falls back to the profile address. */
   adresseLivraison?: string;
+  /** retrait (par défaut) : le client récupère en boutique ; livraison : un service de livraison Orion apporte la commande. */
+  modeLivraison?: 'retrait' | 'livraison';
+  /** Point de livraison posé sur la carte (obligatoire pour la livraison, sauf lien Maps contenant des coordonnées). */
+  latitude?: number;
+  longitude?: number;
 }
 
 const MAPS_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'www.google.com', 'google.com', 'maps.google.com']);
@@ -67,6 +74,7 @@ export class FedaPayService {
     private readonly notificationService: NotificationService,
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly plateformeFinance: PlateformeFinanceService,
+    private readonly livraisonService: LivraisonService,
   ) {}
 
   private get apiKey() {
@@ -147,7 +155,15 @@ export class FedaPayService {
     if (input.platform !== undefined && input.platform !== 'web' && input.platform !== 'mobile') {
       throw new BadRequestException('Le canal de paiement indiqué est invalide');
     }
-    const deliveryLocation = parseDeliveryLocation(input.adresseLivraison);
+    if (input.modeLivraison !== undefined && input.modeLivraison !== 'retrait' && input.modeLivraison !== 'livraison') {
+      throw new BadRequestException('Le mode de réception doit être « retrait » ou « livraison »');
+    }
+    const mode = input.modeLivraison ?? 'retrait';
+    const mapPoint = readPoint(input.latitude, input.longitude);
+    const deliveryLocation = mapPoint && !input.adresseLivraison ? mapsLink(mapPoint) : parseDeliveryLocation(input.adresseLivraison);
+    // Livraison : il faut un point précis (carte, ou lien Maps qui contient des coordonnées).
+    const deliveryPoint = mode === 'livraison' ? mapPoint ?? pointFromMapsLink(deliveryLocation) : null;
+    if (mode === 'livraison' && !deliveryPoint) throw new BadRequestException('Placez votre point de livraison sur la carte avant de payer.');
     const customer = await this.utilisateurService.findOne(utilisateurId);
     if (!customer.prenom?.trim() || !customer.nom?.trim() || !customer.email?.trim()) {
       throw new BadRequestException('Complète ton prénom, ton nom et ton e-mail dans ton profil avant de commander');
@@ -191,10 +207,14 @@ export class FedaPayService {
       if (session) liveSessionId = session.id;
     }
 
+    // Prix de livraison recalculé ici : le devis affiché au client n'est jamais pris tel quel.
+    const quote: DeliveryQuote | null = deliveryPoint
+      ? await this.livraisonService.quote(products.map((product) => product.id), deliveryPoint)
+      : null;
     const total = products.reduce(
       (sum, product, index) => sum + getProductSellingPrice(product) * Number(input.quantites[index]),
       0,
-    );
+    ) + (quote?.total ?? 0);
     if (!Number.isSafeInteger(total) || total <= 0) {
       throw new BadRequestException('Le total de la commande doit être un montant XOF entier et positif');
     }
@@ -205,6 +225,12 @@ export class FedaPayService {
       clientEmail: customer.email.trim().toLowerCase(),
       clientTelephone: customer.contact?.trim() || null,
       adresseLivraison,
+      modeLivraison: mode,
+      livraisonLatitude: deliveryPoint?.latitude ?? null,
+      livraisonLongitude: deliveryPoint?.longitude ?? null,
+      distanceKm: quote?.distanceKm ?? null,
+      fraisLivraison: quote?.total ?? 0,
+      fraisOrion: quote?.fraisOrion ?? 0,
       produits: products,
       quantites: input.quantites.map(Number),
       prix_unitaires: products.map(getProductSellingPrice),
@@ -550,7 +576,11 @@ export class FedaPayService {
       if (status === 'approved' || status === 'transferred') {
         return this.dataSource.transaction(async (manager) => {
           const claim = await manager.update(Transaction, { id: transaction.id, status: TransactionStatus.PENDING }, { status: TransactionStatus.SUCCESS });
-          if (claim.affected) await manager.update(Mission, { id: transaction.missionId, publicationPayee: false }, { publicationPayee: true, statut: StatutMission.OUVERTE, datePublication: new Date() });
+          if (claim.affected) {
+            await manager.update(Mission, { id: transaction.missionId, publicationPayee: false }, { publicationPayee: true, statut: StatutMission.OUVERTE, datePublication: new Date() });
+            // Les frais de publication (500 F) reviennent entièrement à Orion.
+            await this.plateformeFinance.creditCommission(manager, Number(transaction.amount ?? 0));
+          }
           const saved = await manager.findOne(Transaction, { where: { id: transaction.id }, relations: ['mission'] });
           if (!saved) throw new BadRequestException('Transaction de publication introuvable');
           return saved;
@@ -559,7 +589,10 @@ export class FedaPayService {
       if (status === 'refunded') {
         return this.dataSource.transaction(async (manager) => {
           const claim = await manager.update(Transaction, { id: transaction.id, status: TransactionStatus.SUCCESS }, { status: TransactionStatus.REFUNDED });
-          if (claim.affected) await manager.update(Mission, { id: transaction.missionId, publicationPayee: true }, { publicationPayee: false, statut: StatutMission.BROUILLON });
+          if (claim.affected) {
+            await manager.update(Mission, { id: transaction.missionId, publicationPayee: true }, { publicationPayee: false, statut: StatutMission.BROUILLON });
+            await this.plateformeFinance.reverseCommission(manager, Number(transaction.amount ?? 0));
+          }
           return (await manager.findOne(Transaction, { where: { id: transaction.id }, relations: ['mission'] })) ?? transaction;
         });
       }
@@ -579,6 +612,7 @@ export class FedaPayService {
           if (claim.affected) {
             const remises = await manager.find(VenteRemise, { where: { venteId: transaction.venteId } });
             for (const remise of remises) await this.plateformeFinance.reverseCommission(manager, remise.commissionMontant ?? 0);
+            await this.plateformeFinance.reverseCommission(manager, Number(sale.fraisOrion ?? 0));
           }
           await manager.update(Vente, transaction.venteId, { statut: 'remboursee' });
           await manager.update(VenteRemise, { venteId: transaction.venteId, statut: In(['bloquee', 'liberee']) }, { statut: 'remboursee', qrTokenHash: null });
@@ -621,7 +655,8 @@ export class FedaPayService {
           if (!saved) throw new BadRequestException('Transaction locale introuvable après confirmation FedaPay');
           return saved;
         }
-        await manager.update(Vente, transaction.venteId, { statut: 'payee' });
+        const paidClaim = await manager.update(Vente, { id: transaction.venteId, statut: Not('payee') }, { statut: 'payee' });
+        if (paidClaim.affected) await this.plateformeFinance.creditCommission(manager, Number(sale.fraisOrion ?? 0));
         await this.createSellerRemises(manager, sale);
         const saved = await manager.findOne(Transaction, {
           where: { id: transaction.id },
@@ -631,6 +666,7 @@ export class FedaPayService {
         return saved;
       });
       await this.notificationService.notifyOrderPaid(sale);
+      await this.livraisonService.onOrderPaid(sale.id);
       return saved;
     }
     if (status === 'canceled' || status === 'cancelled' || status === 'declined') {

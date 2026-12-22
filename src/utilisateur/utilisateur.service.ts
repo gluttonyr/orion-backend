@@ -139,6 +139,17 @@ export class UtilisateurService implements OnModuleInit {
 
     if (!isMatch) { throw new UnauthorizedException('E-mail ou mot de passe incorrect.');}
 
+    // Comptes de livraison : refusés si le service ou le livreur est suspendu.
+    if (user.role === UserRole.GESTIONNAIRE_LIVRAISON || user.role === UserRole.LIVREUR) {
+      const [row] = await this.repo.manager.query(
+        `SELECT s.statut AS service, l.statut AS livreur FROM service_livraison s LEFT JOIN livreur l ON l."utilisateurId" = $1 WHERE s.id = $2`,
+        [user.id, user.serviceLivraisonId],
+      ) as Array<{ service: string; livreur: string | null }>;
+      if (!row || row.service !== 'actif' || (user.role === UserRole.LIVREUR && row.livreur !== 'actif')) {
+        throw new UnauthorizedException('Ce compte de livraison est suspendu. Contactez votre gestionnaire.');
+      }
+    }
+
     // Payload JWT
     const payload = {
       sub: user.id,
@@ -154,6 +165,19 @@ export class UtilisateurService implements OnModuleInit {
     return {
       access_token: token, 
       user: userWithoutPassword,};
+  }
+
+  /** Première connexion : le compte remplace son mot de passe provisoire par le sien. */
+  async setInitialPassword(userId: number, rawPassword: unknown) {
+    if (typeof rawPassword !== 'string' || rawPassword.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
+    const user = await this.repo.findOne({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('Compte introuvable. Reconnectez-vous.');
+    if (!user.doitChangerMotDePasse) throw new BadRequestException('Votre mot de passe est déjà défini. Utilisez « Mot de passe oublié » pour le changer.');
+    if (await bcrypt.compare(rawPassword, user.password)) throw new BadRequestException('Choisissez un mot de passe différent du mot de passe provisoire.');
+    user.password = await bcrypt.hash(rawPassword, await bcrypt.genSalt());
+    user.doitChangerMotDePasse = false;
+    await this.repo.save(user);
+    return { ok: true };
   }
 
   // FIND ALL

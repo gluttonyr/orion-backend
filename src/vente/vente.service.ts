@@ -10,6 +10,7 @@ import * as QRCode from 'qrcode';
 import { NotificationService } from '../notification/notification.service';
 import { PlateformeFinanceService } from '../plateforme/plateforme-finance.service';
 import { computeSoldesRetrait } from '../paiement/retrait-balance';
+import { Boutique } from '../boutique/boutique.model';
 
 @Injectable()
 export class VenteService {
@@ -46,12 +47,23 @@ export class VenteService {
     });
     if (!sales.length) return [];
     const remises = await this.remises.find({ where: { venteId: In(sales.map((sale) => sale.id)) } });
+    // Boutique de chaque vendeur : le client qui récupère lui-même sa commande voit où aller (adresse + point sur la carte).
+    const merchantIds = [...new Set(remises.map((remise) => remise.commercantId))];
+    const shops = merchantIds.length
+      ? await this.dataSource.getRepository(Boutique).find({ where: { proprietaireId: In(merchantIds) }, select: ['id', 'nom', 'address', 'latitude', 'longitude', 'proprietaireId'] })
+      : [];
+    const shopByMerchant = new Map(shops.map((shop) => [shop.proprietaireId, shop]));
     return sales.map((sale) => ({
       ...sale,
-      remises: remises.filter((remise) => remise.venteId === sale.id).map((remise) => ({
-        id: remise.id, commercantId: remise.commercantId, montant: remise.montant,
-        articles: JSON.parse(remise.articlesJson), statut: remise.statut, dateRemise: remise.dateRemise,
-      })),
+      remises: remises.filter((remise) => remise.venteId === sale.id).map((remise) => {
+        const shop = shopByMerchant.get(remise.commercantId);
+        return {
+          // Le client voit ce qu'il a payé pour ces articles, pas la part du vendeur après commission.
+          id: remise.id, commercantId: remise.commercantId, montant: remise.montantBrut || remise.montant,
+          articles: JSON.parse(remise.articlesJson), statut: remise.statut, dateRemise: remise.dateRemise,
+          boutique: shop ? { id: shop.id, nom: shop.nom, address: shop.address ?? null, latitude: shop.latitude ?? null, longitude: shop.longitude ?? null } : null,
+        };
+      }),
     }));
   }
 

@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get,
 import { JwtService } from '@nestjs/jwt';
 import { VenteService } from './vente.service';
 import { Vente } from './vente.model';
-import { CinetpayService, type InitPaymentDto } from '../paiement/cinetpay.service';
+import { CinetpayService } from '../paiement/cinetpay.service';
 import { Roles } from '../auth/roles.decorator';
 
 @Controller('vente')
@@ -23,20 +23,7 @@ export class VenteController {
     return Number(claims.sub);
   }
 
-  // CREATE
-  @Post()
-  async create(@Body() body: Partial<Vente>) {
-    return this.venteService.create(body);
-  }
-
-  // Crée la vente pour les produits/quantités donnés et initialise le
-  // paiement CinetPay correspondant. Retourne l'URL de paiement hébergée
-  // par CinetPay vers laquelle le frontend doit rediriger l'utilisateur.
-  @Post('init-payment')
-  async initPayment(@Body() body: InitPaymentDto) {
-    console.log('Requête init-payment reçue:', body);
-    return this.cinetpayService.initPayment(body);
-  }
+  // Une vente se crée uniquement par le paiement FedaPay (/paiement/fedapay/init-payment) : pas de création directe.
 
   // GET ALL
   @Get('mes-achats')

@@ -8,6 +8,11 @@ import { FedaPayService } from './fedapay.service';
 import { computeSoldesRetrait, RETRAIT_DELAI_HEURES } from './retrait-balance';
 import { Utilisateur } from '../utilisateur/utilisateur.model';
 import { NotificationService } from '../notification/notification.service';
+import { computeSoldesLivraison } from '../livraison/livraison-balance';
+
+type Beneficiaire = Retrait['beneficiaire'];
+/** Espace de verrous transactionnels pour sérialiser les retraits d'une même caisse de service de livraison. */
+const DELIVERY_WALLET_LOCK_SPACE = 4207;
 
 /** Opérateurs Mobile Money acceptés par les payouts FedaPay, par pays. */
 export const PAYOUT_MODES = [
@@ -58,7 +63,16 @@ export class RetraitService {
   }
 
   list(merchantId: number) {
-    return this.dataSource.getRepository(Retrait).find({ where: { commercantId: merchantId }, order: { createdAt: 'DESC' }, take: 50 });
+    return this.dataSource.getRepository(Retrait).find({ where: { commercantId: merchantId, beneficiaire: 'commercant' }, order: { createdAt: 'DESC' }, take: 50 });
+  }
+
+  /** Caisse d'un service de livraison (partagée par ses gestionnaires). */
+  deliverySoldes(serviceId: number, manager: EntityManager = this.dataSource.manager) {
+    return computeSoldesLivraison(manager, serviceId);
+  }
+
+  listDelivery(serviceId: number) {
+    return this.dataSource.getRepository(Retrait).find({ where: { beneficiaire: 'livraison', serviceLivraisonId: serviceId }, order: { createdAt: 'DESC' }, take: 50 });
   }
 
   private normalizePhone(raw: unknown) {
@@ -78,7 +92,16 @@ export class RetraitService {
    * (deux demandes simultanées ne peuvent pas dépenser le même solde), puis le payout FedaPay est lancé.
    * Si FedaPay refuse, le retrait passe en « échoué » et le montant redevient disponible.
    */
-  async request(merchantId: number, body: { montant?: unknown; mode?: unknown; telephone?: unknown }) {
+  request(merchantId: number, body: { montant?: unknown; mode?: unknown; telephone?: unknown }) {
+    return this.launch(merchantId, body, 'commercant', null);
+  }
+
+  /** Retrait de la caisse d'un service de livraison, demandé par un de ses gestionnaires (gardé comme demandeur). */
+  requestForDelivery(managerId: number, serviceId: number, body: { montant?: unknown; mode?: unknown; telephone?: unknown }) {
+    return this.launch(managerId, body, 'livraison', serviceId);
+  }
+
+  private async launch(merchantId: number, body: { montant?: unknown; mode?: unknown; telephone?: unknown }, beneficiaire: Beneficiaire, serviceId: number | null) {
     const montant = Number(body?.montant);
     if (!Number.isSafeInteger(montant) || montant < RETRAIT_MIN) throw new BadRequestException(`Le montant minimum de retrait est de ${RETRAIT_MIN.toLocaleString('fr-FR')} FCFA.`);
     if (montant > RETRAIT_MAX) throw new BadRequestException(`Le montant maximum par retrait est de ${RETRAIT_MAX.toLocaleString('fr-FR')} FCFA.`);
@@ -90,10 +113,13 @@ export class RetraitService {
       // Verrou sur la ligne du commerçant : sérialise ses demandes de retrait.
       const merchant = await manager.createQueryBuilder(Utilisateur, 'user').setLock('pessimistic_write')
         .where('user.id = :merchantId', { merchantId }).getOne();
-      if (!merchant) throw new NotFoundException('Compte commerçant introuvable.');
-      const pending = await manager.count(Retrait, { where: { commercantId: merchantId, statut: In(['en_cours']) } });
+      if (!merchant) throw new NotFoundException('Compte introuvable.');
+      if (serviceId !== null) await manager.query('SELECT pg_advisory_xact_lock($1, $2)', [DELIVERY_WALLET_LOCK_SPACE, serviceId]);
+      const pending = await manager.count(Retrait, { where: serviceId !== null
+        ? { beneficiaire, serviceLivraisonId: serviceId, statut: In(['en_cours']) }
+        : { commercantId: merchantId, beneficiaire, statut: In(['en_cours']) } });
       if (pending > 0) throw new ConflictException('Un retrait est déjà en cours. Attendez sa confirmation avant d’en demander un autre.');
-      const { disponible, enAttenteDelai } = await this.soldes(merchantId, manager);
+      const { disponible, enAttenteDelai } = serviceId !== null ? await this.deliverySoldes(serviceId, manager) : await this.soldes(merchantId, manager);
       if (montant > disponible) {
         const delay = enAttenteDelai > 0 ? ` ${enAttenteDelai.toLocaleString('fr-FR')} FCFA libérés récemment deviendront retirables ${RETRAIT_DELAI_HEURES} h après leur libération.` : '';
         throw new BadRequestException(`Solde insuffisant : vous pouvez retirer au maximum ${disponible.toLocaleString('fr-FR')} FCFA pour le moment.${delay}`);
@@ -101,7 +127,7 @@ export class RetraitService {
       const retrait = await manager.save(Retrait, manager.create(Retrait, {
         commercantId: merchantId,
         reference: `RET-${Date.now()}-${randomBytes(3).toString('hex').toUpperCase()}`,
-        montant, mode, telephone, pays: this.country,
+        montant, mode, telephone, pays: this.country, beneficiaire, serviceLivraisonId: serviceId,
         statut: 'en_cours', fedapayPayoutId: null, fedapayStatut: null, erreur: null,
       }));
       return { retrait, merchant };
@@ -132,8 +158,10 @@ export class RetraitService {
   }
 
   /** Relit le statut chez FedaPay (secours si le webhook n'est pas encore arrivé). */
-  async refresh(merchantId: number, id: number) {
-    const retrait = await this.dataSource.getRepository(Retrait).findOne({ where: { id, commercantId: merchantId } });
+  async refresh(merchantId: number, id: number, serviceId: number | null = null) {
+    const retrait = await this.dataSource.getRepository(Retrait).findOne({ where: serviceId !== null
+      ? { id, beneficiaire: 'livraison', serviceLivraisonId: serviceId }
+      : { id, commercantId: merchantId, beneficiaire: 'commercant' } });
     if (!retrait) throw new NotFoundException('Retrait introuvable.');
     if (retrait.statut !== 'en_cours' || !retrait.fedapayPayoutId) return retrait;
     return (await this.fedapay.syncPayout(retrait.fedapayPayoutId)) ?? retrait;

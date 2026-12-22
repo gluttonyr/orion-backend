@@ -30,8 +30,6 @@ export class BoutiqueController {
     @UploadedFile() file: Express.Multer.File,
     @Body() body: any,
     @Headers('authorization') authorization: string) {
-    console.log('Create Boutique - Received data:', body);
-    console.log('Create Boutique - Received file:', file);
 
     const data = body.data ? JSON.parse(body.data) : body;
 
@@ -54,6 +52,8 @@ export class BoutiqueController {
 
       proprietaireId: data.proprietaireId ? Number(data.proprietaireId) : undefined,
     };
+    // Point sur la carte : seulement s'il est envoyé (les anciennes versions de l'app ne l'envoient pas).
+    if ('latitude' in data || 'longitude' in data) Object.assign(payload, { latitude: data.latitude, longitude: data.longitude });
 
     const token = authorization?.replace(/^Bearer\s+/i, '');
     return this.boutiqueService.create(payload, token);
@@ -129,9 +129,6 @@ export class BoutiqueController {
   ) {
     const data = body.data ? JSON.parse(body.data) : body;
 
-    console.log('Update Boutique ID:', id);
-    console.log('Received data:', data);
-    console.log('Received file:', file);
 
     let logoPath: string | undefined;
 
@@ -150,6 +147,7 @@ export class BoutiqueController {
       active: typeof data.active === 'string' ? data.active === 'true' : data.active,
 
     };
+    if ('latitude' in data || 'longitude' in data) Object.assign(payload, { latitude: data.latitude, longitude: data.longitude });
 
     return this.boutiqueService.update(Number(id), payload, authorization?.replace(/^Bearer\s+/i, ''));
   }

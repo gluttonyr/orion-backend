@@ -16,6 +16,7 @@ import { NotificationModule } from '../notification/notification.module';
 import { PlateformeModule } from '../plateforme/plateforme.module';
 import { Retrait } from './retrait.model';
 import { RetraitService } from './retrait.service';
+import { LivraisonModule } from '../livraison/livraison.module';
 
 @Module({
   imports: [
@@ -29,6 +30,7 @@ import { RetraitService } from './retrait.service';
     MissionModule,
     NotificationModule,
     PlateformeModule,
+    LivraisonModule,
   ],
   controllers: [PaiementController],
   providers: [CinetpayService, FedaPayService, RetraitService],

@@ -1,3 +1,4 @@
+import { readPoint } from '../livraison/tarif-livraison';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { BoutiqueRepository } from './boutique.repository';
 import { Boutique } from './boutique.model';
@@ -31,7 +32,10 @@ export class BoutiqueService {
 
   async create(data: Partial<Boutique>, token?: string) {
     const proprietaireId = await this.getOwnerId(token);
-    if (!data.address?.trim()) throw new BadRequestException('L’adresse de la boutique est obligatoire.');
+    this.normalizePoint(data);
+    // La boutique est placée sur la carte (les livreurs partent de ce point) ; l'adresse vient du nom du lieu choisi.
+    if (data.latitude == null || data.longitude == null) throw new BadRequestException('Placez votre boutique sur la carte avant de la créer.');
+    if (!data.address?.trim()) data.address = `Position GPS ${data.latitude}, ${data.longitude}`;
     await this.assertCategoryExists(data.category);
     const count = await this.boutiqueRepository.countBoutiquesByOwner(proprietaireId);
     if (count >= 1) throw new BadRequestException('Vous ne pouvez gérer qu’une boutique par compte.');
@@ -157,7 +161,16 @@ export class BoutiqueService {
     if (boutique.proprietaireId !== ownerId) throw new ForbiddenException('Tu ne peux modifier que ta propre boutique.');
     if (data.category !== undefined && data.category.trim() !== boutique.category) await this.assertCategoryExists(data.category);
     delete data.proprietaireId;
+    this.normalizePoint(data);
     return this.boutiqueRepository.updateBoutique(boutique.id, data);
+  }
+
+  /** Point de la boutique sur la carte (envoyé en texte par les formulaires multipart). Vide : point retiré. */
+  private normalizePoint(data: Partial<Boutique>) {
+    if (!('latitude' in data) && !('longitude' in data)) return;
+    const point = readPoint(data.latitude, data.longitude);
+    data.latitude = point?.latitude ?? null;
+    data.longitude = point?.longitude ?? null;
   }
 
   private async assertCategoryExists(category?: string) {
