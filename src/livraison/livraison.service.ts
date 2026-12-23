@@ -55,6 +55,17 @@ const newCode = () => String(randomInt(0, 1_000_000)).padStart(6, '0');
 const text = (value: unknown, max: number) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/**
+ * Boutique d'un produit « p » : celle de son commerçant, comme partout ailleurs dans Orion.
+ * La table boutique_produit n'est pas remplie à la création d'un produit ; elle ne sert qu'à départager
+ * un commerçant qui aurait plusieurs boutiques.
+ */
+const SHOP_OF_PRODUCT = `JOIN LATERAL (
+  SELECT shop.* FROM boutique shop
+    LEFT JOIN boutique_produit bp ON bp."boutiqueId" = shop.id AND bp."produitId" = p.id
+   WHERE bp."produitId" IS NOT NULL OR shop."proprietaireId" = p."proprietaireId"
+   ORDER BY (bp."produitId" IS NULL), shop.active DESC NULLS LAST, shop.id LIMIT 1) b ON TRUE`;
+
 @Injectable()
 export class LivraisonService {
   private readonly logger = new Logger(LivraisonService.name);
@@ -163,10 +174,10 @@ export class LivraisonService {
    */
   async quote(produitIds: number[], customer: Point, at = new Date()): Promise<DeliveryQuote> {
     const shops = await this.pickupShops(produitIds);
-    if (!shops.length) throw new BadRequestException('La boutique de ces produits est introuvable : choisissez le retrait.');
+    if (!shops.length) throw new BadRequestException('Ce produit n’est rattaché à aucune boutique : la livraison n’est pas possible pour le moment.');
     const placed = shops.map((shop) => {
       if (shop.latitude === null || shop.longitude === null) {
-        throw new BadRequestException(`La boutique « ${shop.nom} » n’a pas encore placé son adresse sur la carte. Choisissez le retrait pour cette commande.`);
+        throw new BadRequestException(`La boutique « ${shop.nom} » n’a pas encore placé son adresse sur la carte : la livraison n’est pas possible. Vous pouvez choisir « Retrait en boutique » et aller chercher la commande vous-même.`);
       }
       return { ...shop, latitude: shop.latitude, longitude: shop.longitude };
     });
@@ -182,7 +193,7 @@ export class LivraisonService {
     if (!ids.length) throw new BadRequestException('Aucun produit dans cette commande.');
     const rows = await this.dataSource.query(
       `SELECT DISTINCT b.id AS id, b.nom AS nom, b.address AS address, b.location AS localisation, b.latitude AS latitude, b.longitude AS longitude
-         FROM boutique_produit bp JOIN boutique b ON b.id = bp."boutiqueId" WHERE bp."produitId" = ANY($1) ORDER BY b.id`,
+         FROM produit p ${SHOP_OF_PRODUCT} WHERE p.id = ANY($1) ORDER BY b.id`,
       [ids],
     ) as Array<{ id: number; nom: string; address: string | null; localisation: string | null; latitude: number | null; longitude: number | null }>;
     return rows.map((row) => {
@@ -551,7 +562,7 @@ export class LivraisonService {
     const couriers = courierIds.length ? await this.dataSource.getRepository(Livreur).find({ where: { id: In(courierIds) }, relations: { utilisateur: true } }) : [];
     const shopRows = sales.length ? await this.dataSource.query(
       `SELECT DISTINCT vp."venteId" AS "venteId", b.id AS id, b.nom AS nom, b.address AS adresse, b.location AS localisation, b.latitude AS latitude, b.longitude AS longitude
-         FROM vente_produit vp JOIN boutique_produit bp ON bp."produitId" = vp."produitId" JOIN boutique b ON b.id = bp."boutiqueId"
+         FROM vente_produit vp JOIN produit p ON p.id = vp."produitId" ${SHOP_OF_PRODUCT}
         WHERE vp."venteId" = ANY($1)`,
       [sales.map((sale) => sale.id)],
     ) as ShopRow[] : [];
