@@ -1,16 +1,20 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { In } from 'typeorm';
 import { MessageRepository } from './message.repository';
 import { Message, MessageStatus, MessageType } from './message.model';
 import { DiscussionParticipantRepository } from '../discussion-participant/discussion-participant.repository';
 import { DiscussionRepository } from '../discussion/discussion.repository';
+import { NotificationService } from '../notification/notification.service';
 
 @Injectable()
 export class MessageService {
+  private readonly logger = new Logger(MessageService.name);
+
   constructor(
     private readonly repo: MessageRepository,
     private readonly participants: DiscussionParticipantRepository,
     private readonly discussions: DiscussionRepository,
+    private readonly notifications: NotificationService,
   ) {}
 
   private async discussionIdsFor(userId: number) {
@@ -42,7 +46,21 @@ export class MessageService {
       mediaUrl: typeof data.mediaUrl === 'string' ? data.mediaUrl : undefined,
     }));
     await this.discussions.update(discussionId, { lastMessage: contenu.slice(0, 255), lastMessageDate: saved.createdAt ?? new Date() });
+    await this.notifyRecipients(saved, userId);
     return saved;
+  }
+
+  /** Le message est déjà enregistré : un souci de notification ne doit pas faire croire qu'il n'est pas parti. */
+  private async notifyRecipients(message: Message, senderId: number) {
+    try {
+      const rows = await this.participants.find({ where: { discussionId: message.discussionId }, relations: ['utilisateur'] });
+      const sender = rows.find((row) => row.utilisateurId === senderId)?.utilisateur;
+      const recipients = rows.map((row) => row.utilisateurId).filter((id) => id !== senderId);
+      const name = `${sender?.prenom ?? ''} ${sender?.nom ?? ''}`.trim() || 'un membre Orion';
+      await this.notifications.notifyMessage(recipients, message.discussionId, message.id, name, message.contenu);
+    } catch (error) {
+      this.logger.warn(`Destinataires non prévenus : ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   // GET ALL — uniquement les messages des discussions de l'utilisateur

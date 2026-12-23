@@ -84,21 +84,24 @@ function haversineKm(a: Point, b: Point) {
   return 2 * 6371 * Math.asin(Math.sqrt(h));
 }
 
-/**
- * Trajet du livreur : il passe par chaque boutique (en commençant par la plus éloignée du client, puis la plus proche
- * de lui à chaque fois) et finit chez le client. Distance estimée par la route, arrondie au dixième de km.
- */
+/** Ordre de passage du livreur : la boutique la plus éloignée du client d'abord, puis à chaque fois la plus proche de lui. */
+export function routeOrder<T extends Point>(shops: T[], customer: Point): T[] {
+  const left = [...shops].sort((a, b) => haversineKm(b, customer) - haversineKm(a, customer));
+  const ordered = left.splice(0, 1);
+  while (left.length) {
+    const current = ordered[ordered.length - 1];
+    left.sort((a, b) => haversineKm(current, a) - haversineKm(current, b));
+    ordered.push(left.shift()!);
+  }
+  return ordered;
+}
+
+/** Trajet du livreur, de boutique en boutique jusque chez le client. Distance estimée par la route, au dixième de km. */
 export function routeKm(shops: Point[], customer: Point) {
   if (!shops.length) return 0;
-  const left = [...shops];
-  left.sort((a, b) => haversineKm(b, customer) - haversineKm(a, customer));
-  let current = left.shift()!; let total = 0;
-  while (left.length) {
-    left.sort((a, b) => haversineKm(current, a) - haversineKm(current, b));
-    const next = left.shift()!;
-    total += haversineKm(current, next); current = next;
-  }
-  total += haversineKm(current, customer);
+  const stops = [...routeOrder(shops, customer), customer];
+  let total = 0;
+  for (let index = 1; index < stops.length; index++) total += haversineKm(stops[index - 1], stops[index]);
   return Math.max(0.1, Math.round(total * ROAD_FACTOR * 10) / 10);
 }
 

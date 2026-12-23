@@ -20,6 +20,7 @@ describe('ProduitService inactive store visibility', () => {
       storeRepository as any,
       {} as any,
       {} as any,
+      { notifyAdmins: jest.fn() } as any,
     );
 
     await expect(service.findAll()).resolves.toEqual([]);
@@ -51,6 +52,7 @@ describe('ProduitService.reportProduct', () => {
       storeRepository as any,
       signalements as any,
       {} as any,
+      { notifyAdmins: jest.fn() } as any,
     );
 
     const result = await service.reportProduct(2, 9, '');
@@ -83,6 +85,7 @@ describe('ProduitService.saveProductReview', () => {
       storeRepository as any,
       {} as any,
       avis as any,
+      { notifyAdmins: jest.fn() } as any,
     );
 
     const result = await service.saveProductReview(2, 9, 5, '');
@@ -103,6 +106,7 @@ describe('ProduitService.saveProductReview', () => {
       storeRepository as any,
       {} as any,
       avis as any,
+      { notifyAdmins: jest.fn() } as any,
     );
 
     await expect(service.saveProductReview(2, 9, 6)).rejects.toBeInstanceOf(BadRequestException);

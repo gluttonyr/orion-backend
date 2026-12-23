@@ -13,7 +13,8 @@ function setup(participant: unknown) {
     find: jest.fn().mockResolvedValue([]),
   };
   const discussions = { update: jest.fn() };
-  return { repo, participants, service: new MessageService(repo as any, participants as any, discussions as any) };
+  const notifications = { notifyMessage: jest.fn() };
+  return { repo, participants, notifications, service: new MessageService(repo as any, participants as any, discussions as any, notifications as any) };
 }
 
 describe('MessageService security', () => {
@@ -26,6 +27,22 @@ describe('MessageService security', () => {
     const { service, repo } = setup({ id: 1 });
     await service.create({ discussionId: 3, contenu: 'hello', senderId: 42 }, 9);
     expect(repo.create).toHaveBeenCalledWith(expect.objectContaining({ senderId: 9, discussionId: 3 }));
+  });
+
+  it('notifies the other participants, never the sender', async () => {
+    const { service, participants, notifications } = setup({ id: 1 });
+    participants.find.mockResolvedValue([
+      { utilisateurId: 9, utilisateur: { prenom: 'Essi', nom: 'K' } },
+      { utilisateurId: 4, utilisateur: { prenom: 'Afi', nom: 'M' } },
+    ]);
+    await service.create({ discussionId: 3, contenu: 'hello' }, 9);
+    expect(notifications.notifyMessage).toHaveBeenCalledWith([4], 3, 1, 'Essi K', 'hello');
+  });
+
+  it('keeps the message when the notification fails', async () => {
+    const { service, notifications } = setup({ id: 1 });
+    notifications.notifyMessage.mockRejectedValue(new Error('db'));
+    await expect(service.create({ discussionId: 3, contenu: 'hello' }, 9)).resolves.toMatchObject({ contenu: 'hello' });
   });
 
   it('only lists messages of the user discussions', async () => {

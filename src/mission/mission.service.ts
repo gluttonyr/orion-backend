@@ -49,9 +49,11 @@ export class MissionService {
     if (!merchant) throw new NotFoundException('Compte commerçant introuvable');
     const { statut: _requestedStatus, publicationPayee: _requestedPayment, ...details } = body;
     details.type = await this.missionTypes.assertExists(details.type ?? 'Mission rémunérée');
-    return this.missions.save(this.missions.create({
+    const saved = await this.missions.save(this.missions.create({
       ...details, commercant: merchant, candidatures: [], statut: StatutMission.BROUILLON, publicationPayee: false,
     }));
+    // Jamais le compte brut (mot de passe chiffré) dans la réponse.
+    return { ...saved, commercant: this.publicUser(merchant) };
   }
 
   async getMissionForPublication(id: number, merchantId: number) {
@@ -212,7 +214,8 @@ export class MissionService {
     }
     if (editableFields.statut === StatutMission.OUVERTE && !mission.publicationPayee) throw new ConflictException('Le paiement de 500 FCFA doit être confirmé avant la publication.');
     Object.assign(mission, editableFields);
-    return this.missions.save(mission);
+    const saved = await this.missions.save(mission);
+    return { ...saved, commercant: saved.commercant ? this.publicUser(saved.commercant) : null };
   }
 
   async remove(id: number, token?: string) {

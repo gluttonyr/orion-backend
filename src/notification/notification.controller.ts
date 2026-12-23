@@ -1,4 +1,4 @@
-import { Controller, Get, Headers, Param, ParseIntPipe, Patch, Post, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Headers, Param, ParseIntPipe, Patch, Post, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { NotificationService } from './notification.service';
 
@@ -16,9 +16,13 @@ export class NotificationController {
     return this.notifications.markRead(await this.userId(authorization), id);
   }
 
+  /** Tout marquer comme lu, ou seulement certains types (`{ types: [...] }`) quand on ouvre la page du menu concernée. */
   @Post('read-all')
-  async markAllRead(@Headers('authorization') authorization?: string) {
-    return this.notifications.markAllRead(await this.userId(authorization));
+  async markAllRead(@Headers('authorization') authorization?: string, @Body() body?: { types?: unknown }) {
+    const userId = await this.userId(authorization);
+    if (body?.types === undefined) return this.notifications.markAllRead(userId);
+    if (!Array.isArray(body.types) || body.types.length > 50) throw new BadRequestException('Types de notification invalides.');
+    return this.notifications.markAllRead(userId, body.types.filter((type): type is string => typeof type === 'string'));
   }
 
   private async userId(authorization?: string): Promise<number> {

@@ -14,6 +14,7 @@ describe('BoutiqueService.remove', () => {
       {} as any,
       {} as any,
       {} as any,
+      { notifyAdmins: jest.fn() } as any,
     );
 
     const result = await service.remove(12, 'valid-token');
@@ -27,6 +28,7 @@ describe('BoutiqueService.remove', () => {
 describe('BoutiqueService.reportStore', () => {
   it('accepts a report without a reason', async () => {
     const boutiqueRepository = { findBoutiqueById: jest.fn().mockResolvedValue({ id: 12, active: true }) };
+    const notifications = { notifyAdmins: jest.fn() };
     const signalements = {
       create: jest.fn((report) => report),
       save: jest.fn().mockImplementation(async (report) => ({ id: 24, ...report })),
@@ -37,11 +39,13 @@ describe('BoutiqueService.reportStore', () => {
       {} as any,
       {} as any,
       signalements as any,
+      notifications as any,
     );
 
     const result = await service.reportStore(12, '', 'valid-token');
 
     expect(result).toMatchObject({ ok: true, boutiqueId: 12, motif: 'Aucun détail fourni', reported: true });
+    expect(notifications.notifyAdmins).toHaveBeenCalledWith('admin-signalement-24', 'admin_report', expect.any(String), expect.any(String), 12);
     expect(signalements.create).toHaveBeenCalledWith(expect.objectContaining({
       boutiqueId: 12,
       produitId: null,

@@ -10,10 +10,11 @@ import { ProduitService } from './produit.service';
 import { ProduitController } from './produit.controller';
 import { ProduitRepository } from './produit.repository';
 import { UploadModule } from '../upload/upload.module';
+import { NotificationModule } from '../notification/notification.module';
 import { PlanModule } from '../plan/plan.module';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Produit, ProduitLike, ProduitAvis, Utilisateur, Boutique, BoutiqueSignalement]), UploadModule, PlanModule],
+  imports: [TypeOrmModule.forFeature([Produit, ProduitLike, ProduitAvis, Utilisateur, Boutique, BoutiqueSignalement]), UploadModule, PlanModule, NotificationModule],
   controllers: [ProduitController],
   providers: [ProduitService, ProduitRepository],
   exports: [ProduitService],

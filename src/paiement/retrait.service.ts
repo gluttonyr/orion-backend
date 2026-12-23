@@ -153,6 +153,8 @@ export class RetraitService {
       retrait.statut = 'echoue';
       retrait.erreur = message;
       await this.dataSource.getRepository(Retrait).save(retrait);
+      await this.notifications.notifyAdmins(`admin-retrait-${retrait.id}-failed`, 'admin_withdrawal_failed', 'Un retrait a échoué',
+        `Le retrait ${retrait.reference} (${montant.toLocaleString('fr-FR')} FCFA) n’a pas pu être lancé : ${message}`, retrait.id);
       throw new BadRequestException(`Le retrait n’a pas pu être lancé : ${message} Le montant reste disponible dans votre portefeuille.`);
     }
   }

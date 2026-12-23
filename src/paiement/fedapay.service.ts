@@ -168,8 +168,8 @@ export class FedaPayService {
     if (!customer.prenom?.trim() || !customer.nom?.trim() || !customer.email?.trim()) {
       throw new BadRequestException('Complète ton prénom, ton nom et ton e-mail dans ton profil avant de commander');
     }
-    const adresseLivraison = deliveryLocation ?? customer.adresse?.trim();
-    if (!adresseLivraison) throw new BadRequestException('Indique ton adresse de livraison avant de commander');
+    // Retrait en boutique : aucune adresse à fournir, c'est le client qui se déplace.
+    const adresseLivraison = deliveryLocation ?? null;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email.trim())) {
       throw new BadRequestException('L’adresse e-mail enregistrée dans le profil est invalide');
     }
@@ -455,6 +455,16 @@ export class FedaPayService {
     return retrait;
   }
 
+  /** La publication est déjà payée et en ligne : une notification en échec ne doit pas la remettre en cause. */
+  private async notifyMissionPublished(missionId: number, amount: number) {
+    try {
+      const mission = await this.dataSource.getRepository(Mission).findOne({ where: { id: missionId }, relations: ['commercant'] });
+      if (mission) await this.notificationService.notifyMissionPublished(mission.commercant?.id, mission.id, mission.titre, amount);
+    } catch (error) {
+      this.logger.warn(`Publication ${missionId} non notifiée : ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   async handleWebhook(payload: Buffer, signature: string | undefined) {
     const secret = this.config.get<string>('FEDAPAY_WEBHOOK_SECRET');
     if (!secret) {
@@ -574,7 +584,7 @@ export class FedaPayService {
     if (transaction.purpose === TransactionPurpose.MISSION_PUBLICATION) {
       if (!transaction.missionId) throw new BadRequestException('Mission associée absente de la transaction');
       if (status === 'approved' || status === 'transferred') {
-        return this.dataSource.transaction(async (manager) => {
+        const published = await this.dataSource.transaction(async (manager) => {
           const claim = await manager.update(Transaction, { id: transaction.id, status: TransactionStatus.PENDING }, { status: TransactionStatus.SUCCESS });
           if (claim.affected) {
             await manager.update(Mission, { id: transaction.missionId, publicationPayee: false }, { publicationPayee: true, statut: StatutMission.OUVERTE, datePublication: new Date() });
@@ -583,8 +593,10 @@ export class FedaPayService {
           }
           const saved = await manager.findOne(Transaction, { where: { id: transaction.id }, relations: ['mission'] });
           if (!saved) throw new BadRequestException('Transaction de publication introuvable');
-          return saved;
+          return { saved, isNew: Boolean(claim.affected) };
         });
+        if (published.isNew) await this.notifyMissionPublished(transaction.missionId, Number(transaction.amount ?? 0));
+        return published.saved;
       }
       if (status === 'refunded') {
         return this.dataSource.transaction(async (manager) => {

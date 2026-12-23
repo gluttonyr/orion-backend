@@ -7,6 +7,7 @@ import { ProduitLike } from './produit-like.model';
 import { PlanService } from '../plan/plan.service';
 import { Utilisateur } from '../utilisateur/utilisateur.model';
 import { Boutique } from '../boutique/boutique.model';
+import { NotificationService } from '../notification/notification.service';
 import { BoutiqueSignalement } from '../boutique/boutique-signalement.model';
 import { ProduitAvis } from './produit-avis.model';
 
@@ -20,6 +21,7 @@ export class ProduitService {
     @InjectRepository(Boutique) private readonly stores: Repository<Boutique>,
     @InjectRepository(BoutiqueSignalement) private readonly signalements: Repository<BoutiqueSignalement>,
     @InjectRepository(ProduitAvis) private readonly avis: Repository<ProduitAvis>,
+    private readonly notifications: NotificationService,
   ) {}
 
   // CREATE
@@ -139,6 +141,8 @@ export class ProduitService {
       motif: normalizedMotif,
       resolu: false,
     }));
+    await this.notifications.notifyAdmins(`admin-signalement-${report.id}`, 'admin_report', 'Produit signalé',
+      `« ${product.nom} » a été signalé : ${normalizedMotif}`, product.id);
     return { ok: true, boutiqueId: store.id, produitId: product.id, motif: normalizedMotif, reported: true, reportId: report.id };
   }
 

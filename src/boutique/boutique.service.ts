@@ -8,6 +8,7 @@ import { PlanService } from '../plan/plan.service';
 import { BoutiqueCategorieService } from '../boutique-categorie/boutique-categorie.service';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { NotificationService } from '../notification/notification.service';
 
 @Injectable()
 export class BoutiqueService {
@@ -17,6 +18,7 @@ export class BoutiqueService {
     private readonly plans: PlanService,
     private readonly categories: BoutiqueCategorieService,
     @InjectRepository(BoutiqueSignalement) private readonly signalements: Repository<BoutiqueSignalement>,
+    private readonly notifications: NotificationService,
   ) {}
 
   private async getOwnerId(token?: string): Promise<number> {
@@ -42,7 +44,10 @@ export class BoutiqueService {
     await this.plans.assertCanCreateStore(proprietaireId);
     data.dateCreation = new Date(); // auto date
     data.proprietaireId = proprietaireId;
-    return this.boutiqueRepository.createBoutique(data);
+    const boutique = await this.boutiqueRepository.createBoutique(data);
+    await this.notifications.notifyAdmins(`admin-boutique-${boutique.id}-new`, 'admin_store', 'Nouvelle boutique',
+      `« ${boutique.nom} » vient d’ouvrir sur Orion.`, boutique.id);
+    return boutique;
   }
 
   async findMine(token?: string) {
@@ -80,7 +85,9 @@ export class BoutiqueService {
       motif: normalizedMotif,
       resolu: false,
     });
-    await this.signalements.save(report);
+    const saved = await this.signalements.save(report);
+    await this.notifications.notifyAdmins(`admin-signalement-${saved.id}`, 'admin_report', 'Boutique signalée',
+      `« ${boutique.nom} » a été signalée : ${normalizedMotif}`, boutique.id);
     return { ok: true, boutiqueId: boutique.id, motif: normalizedMotif, reported: true };
   }
 

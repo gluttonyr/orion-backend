@@ -6,11 +6,12 @@ import { BoutiqueController } from './boutique.controllers';
 import { BoutiqueService } from './boutique.service';
 import { BoutiqueRepository } from './boutique.repository';
 import { UploadModule } from '../upload/upload.module';
+import { NotificationModule } from '../notification/notification.module';
 import { PlanModule } from '../plan/plan.module';
 import { BoutiqueCategorieModule } from '../boutique-categorie/boutique-categorie.module';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([Boutique, BoutiqueSignalement]), UploadModule, PlanModule, BoutiqueCategorieModule],
+  imports: [TypeOrmModule.forFeature([Boutique, BoutiqueSignalement]), UploadModule, PlanModule, BoutiqueCategorieModule, NotificationModule],
   controllers: [BoutiqueController],
   providers: [BoutiqueService, BoutiqueRepository],
   exports: [BoutiqueService],

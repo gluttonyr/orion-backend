@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Param, ParseIntPipe, Patch, Post, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { extname, join } from 'path';
@@ -144,6 +144,14 @@ export class LivraisonController {
     if (!point) throw new BadRequestException('Placez votre point de livraison sur la carte.');
     if (!Array.isArray(body?.produitIds)) throw new BadRequestException('Aucun produit à livrer.');
     return this.livraisons.quote(body.produitIds as number[], point);
+  }
+
+  /** Où récupérer les articles d'un panier (étape « retrait » du paiement). */
+  @Post('livraison/boutiques')
+  @HttpCode(200)
+  pickupShops(@Body() body: { produitIds?: unknown }) {
+    if (!Array.isArray(body?.produitIds)) throw new BadRequestException('Aucun produit dans cette commande.');
+    return this.livraisons.pickupShops(body.produitIds as number[]);
   }
 
   // --- Client

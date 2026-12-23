@@ -25,7 +25,7 @@ function setup(options: { libere?: number; remises?: Array<{ montant: string; li
   const dataSource: any = { transaction: (work: (m: unknown) => unknown) => work(manager), manager, getRepository: () => repo };
   const fedapay = { createAndStartPayout: jest.fn(options.payout ?? (async () => ({ id: '777', status: 'started' }))) };
   const config = { get: () => 'TG' };
-  const notifications = { notifyWithdrawal: jest.fn() };
+  const notifications = { notifyWithdrawal: jest.fn(), notifyAdmins: jest.fn() };
   const service = new RetraitService(dataSource, fedapay as any, config as any, notifications as any);
   return { service, fedapay, saved, notifications };
 }
