@@ -14,7 +14,7 @@ import { Livreur, type LivreurStatut } from './livreur.model';
 import { Livraison, type LivraisonStatut } from './livraison.model';
 import { computeSoldesLivraison } from './livraison-balance';
 import { ParametrePlateforme } from '../plateforme/parametre-plateforme.model';
-import { GRILLE_PAR_DEFAUT, isNight, mapsLink, pointFromMapsLink, priceFor, routeKm, validateGrille, type GrilleLivraison, type Point } from './tarif-livraison';
+import { GRILLE_PAR_DEFAUT, isNight, mapsLink, pointFromMapsLink, priceFor, routeKm, routeOrder, validateGrille, type GrilleLivraison, type Point } from './tarif-livraison';
 
 export type ManagerContext = { user: Utilisateur; service: ServiceLivraison };
 export type CourierContext = { user: Utilisateur; service: ServiceLivraison; livreur: Livreur };
@@ -39,7 +39,12 @@ const shopPoint = (row: { latitude?: number | null; longitude?: number | null; l
 
 export type DeliveryQuote = {
   distanceKm: number; nuit: boolean; fraisService: number; fraisOrion: number; total: number; grilleProvisoire: boolean;
+  /** Boutiques du panier dans l'ordre de passage du livreur : sert à tracer le trajet jusqu'au client. */
+  boutiques: PickupShop[];
 };
+
+/** Boutique où se trouvent des articles du panier. Le point est absent si le commerçant ne l'a pas encore placé. */
+export type PickupShop = { id: number; nom: string; address: string | null; latitude: number | null; longitude: number | null };
 
 /** Préfixe du QR de remise d'une livraison : ORION-LIVRAISON:<id livraison>:<code>. */
 const QR_PREFIX = 'ORION-LIVRAISON';
@@ -157,24 +162,33 @@ export class LivraisonService {
    * tarif du service (grille jour/nuit) + part Orion. Refusé si une boutique n'est pas encore placée sur la carte.
    */
   async quote(produitIds: number[], customer: Point, at = new Date()): Promise<DeliveryQuote> {
-    const ids = [...new Set(produitIds.map(Number))].filter((id) => Number.isSafeInteger(id) && id > 0);
-    if (!ids.length) throw new BadRequestException('Aucun produit à livrer.');
-    const shops = await this.dataSource.query(
-      `SELECT DISTINCT b.id AS id, b.nom AS nom, b.location AS localisation, b.latitude AS latitude, b.longitude AS longitude
-         FROM boutique_produit bp JOIN boutique b ON b.id = bp."boutiqueId" WHERE bp."produitId" = ANY($1)`,
-      [ids],
-    ) as Array<{ id: number; nom: string; localisation: string | null; latitude: number | null; longitude: number | null }>;
+    const shops = await this.pickupShops(produitIds);
     if (!shops.length) throw new BadRequestException('La boutique de ces produits est introuvable : choisissez le retrait.');
-    const points: Point[] = [];
-    for (const shop of shops) {
-      const point = shopPoint(shop);
-      if (!point) throw new BadRequestException(`La boutique « ${shop.nom} » n’a pas encore placé son adresse sur la carte. Choisissez le retrait pour cette commande.`);
-      points.push(point);
-    }
+    const placed = shops.map((shop) => {
+      if (shop.latitude === null || shop.longitude === null) {
+        throw new BadRequestException(`La boutique « ${shop.nom} » n’a pas encore placé son adresse sur la carte. Choisissez le retrait pour cette commande.`);
+      }
+      return { ...shop, latitude: shop.latitude, longitude: shop.longitude };
+    });
     const grille = await this.getGrille();
-    const distanceKm = routeKm(points, customer);
+    const distanceKm = routeKm(placed, customer);
     const nuit = isNight(grille, at);
-    return { distanceKm, nuit, ...priceFor(grille, distanceKm, nuit), grilleProvisoire: grille.provisoire };
+    return { distanceKm, nuit, ...priceFor(grille, distanceKm, nuit), grilleProvisoire: grille.provisoire, boutiques: routeOrder(placed, customer) };
+  }
+
+  /** Boutiques des articles d'un panier (retrait : où aller chercher la commande ; livraison : départ du trajet). */
+  async pickupShops(produitIds: number[]): Promise<PickupShop[]> {
+    const ids = [...new Set(produitIds.map(Number))].filter((id) => Number.isSafeInteger(id) && id > 0);
+    if (!ids.length) throw new BadRequestException('Aucun produit dans cette commande.');
+    const rows = await this.dataSource.query(
+      `SELECT DISTINCT b.id AS id, b.nom AS nom, b.address AS address, b.location AS localisation, b.latitude AS latitude, b.longitude AS longitude
+         FROM boutique_produit bp JOIN boutique b ON b.id = bp."boutiqueId" WHERE bp."produitId" = ANY($1) ORDER BY b.id`,
+      [ids],
+    ) as Array<{ id: number; nom: string; address: string | null; localisation: string | null; latitude: number | null; longitude: number | null }>;
+    return rows.map((row) => {
+      const point = shopPoint(row);
+      return { id: row.id, nom: row.nom, address: row.address, latitude: point?.latitude ?? null, longitude: point?.longitude ?? null };
+    });
   }
 
   // ---------------------------------------------------------------- arrivée des commandes

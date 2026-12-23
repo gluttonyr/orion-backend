@@ -168,8 +168,8 @@ export class FedaPayService {
     if (!customer.prenom?.trim() || !customer.nom?.trim() || !customer.email?.trim()) {
       throw new BadRequestException('Complète ton prénom, ton nom et ton e-mail dans ton profil avant de commander');
     }
-    const adresseLivraison = deliveryLocation ?? customer.adresse?.trim();
-    if (!adresseLivraison) throw new BadRequestException('Indique ton adresse de livraison avant de commander');
+    // Retrait en boutique : aucune adresse à fournir, c'est le client qui se déplace.
+    const adresseLivraison = deliveryLocation ?? null;
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email.trim())) {
       throw new BadRequestException('L’adresse e-mail enregistrée dans le profil est invalide');
     }
