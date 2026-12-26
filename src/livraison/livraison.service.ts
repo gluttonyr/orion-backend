@@ -4,8 +4,9 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, IsNull } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import * as QRCode from 'qrcode';
-import { randomInt } from 'crypto';
+import { randomBytes, randomInt } from 'crypto';
 import { Utilisateur, UserRole } from '../utilisateur/utilisateur.model';
+import { ACTIVATION_JOURS, creerJeton } from '../utilisateur/activation';
 import { Vente } from '../vente/vente.model';
 import { VenteRemise } from '../vente/vente-remise.model';
 import { NotificationService } from '../notification/notification.service';
@@ -137,7 +138,7 @@ export class LivraisonService {
     const ids = services.map((service) => service.id);
     const managers = await this.dataSource.getRepository(Utilisateur).find({
       where: { role: UserRole.GESTIONNAIRE_LIVRAISON, serviceLivraisonId: In(ids) },
-      select: { id: true, prenom: true, nom: true, email: true, contact: true, serviceLivraisonId: true },
+      select: { id: true, prenom: true, nom: true, email: true, contact: true, serviceLivraisonId: true, doitChangerMotDePasse: true },
     });
     const couriers = await this.dataSource.getRepository(Livreur).createQueryBuilder('livreur')
       .select('livreur.serviceLivraisonId', 'serviceId').addSelect('COUNT(*)', 'total')
@@ -150,7 +151,7 @@ export class LivraisonService {
     return services.map((service) => ({
       ...service,
       gestionnaires: managers.filter((manager) => manager.serviceLivraisonId === service.id)
-        .map(({ id, prenom, nom, email, contact }) => ({ id, prenom, nom, email, telephone: contact })),
+        .map(({ id, prenom, nom, email, contact, doitChangerMotDePasse }) => ({ id, prenom, nom, email, telephone: contact, enAttente: Boolean(doitChangerMotDePasse) })),
       livreurs: Number(couriers.find((row) => Number(row.serviceId) === service.id)?.total ?? 0),
       livraisonsTerminees: Number(delivered.find((row) => Number(row.serviceId) === service.id)?.total ?? 0),
     }));
@@ -177,8 +178,24 @@ export class LivraisonService {
   async createManager(serviceId: number, input: AccountInput) {
     const service = await this.dataSource.getRepository(ServiceLivraison).findOne({ where: { id: serviceId } });
     if (!service) throw new NotFoundException('Service de livraison introuvable.');
-    const user = await this.createAccount(this.dataSource.manager, input, UserRole.GESTIONNAIRE_LIVRAISON, serviceId);
-    return { id: user.id, prenom: user.prenom, nom: user.nom, email: user.email, telephone: user.contact };
+    // Personne ne connaît ce premier mot de passe : le gestionnaire choisit le sien avec son lien personnel.
+    const user = await this.createAccount(this.dataSource.manager, { ...input, motDePasse: randomBytes(32).toString('base64url') }, UserRole.GESTIONNAIRE_LIVRAISON, serviceId);
+    const jeton = creerJeton(user);
+    await this.sendMail(user, deliveryEmail({
+      firstName: user.prenom, kicker: 'BIENVENUE', title: 'Votre espace livraison Orion',
+      intro: `vous êtes maintenant gestionnaire de ${service.nom}. Choisissez votre mot de passe pour ouvrir votre tableau de bord.`,
+      lines: [['E-mail de connexion', user.email], ['Lien valable', `${ACTIVATION_JOURS} jours`]],
+      ctaLabel: 'Choisir mon mot de passe', ctaPath: `/activer-mon-compte#${jeton}`,
+    }));
+    return { id: user.id, prenom: user.prenom, nom: user.nom, email: user.email, telephone: user.contact, jeton };
+  }
+
+  /** Lien à redonner tant que le gestionnaire n'a pas choisi son mot de passe. */
+  async managerLink(id: number) {
+    const user = await this.dataSource.getRepository(Utilisateur).findOne({ where: { id, role: UserRole.GESTIONNAIRE_LIVRAISON } });
+    if (!user) throw new NotFoundException('Gestionnaire introuvable.');
+    if (!user.doitChangerMotDePasse) throw new BadRequestException('Ce gestionnaire a déjà choisi son mot de passe. S’il l’a perdu, il utilise « Mot de passe oublié ».');
+    return { id: user.id, prenom: user.prenom, nom: user.nom, email: user.email, telephone: user.contact, jeton: creerJeton(user) };
   }
 
   // ---------------------------------------------------------------- prix de livraison
@@ -740,8 +757,8 @@ export class LivraisonService {
   }
 
   /**
-   * Crée un compte de connexion. Livreur : mot de passe choisi par son gestionnaire. Gestionnaire : mot de passe
-   * provisoire donné par l'administrateur, que le gestionnaire remplace à sa première connexion.
+   * Crée un compte de connexion. Livreur : mot de passe choisi par son gestionnaire. Gestionnaire : il choisit
+   * lui-même son mot de passe, avec le lien personnel reçu à la création.
    */
   private async createAccount(manager: EntityManager, input: AccountInput, role: UserRole, serviceId: number, image?: string) {
     const prenom = text(input.prenom, 80);
