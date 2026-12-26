@@ -4,7 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { Retrait } from './retrait.model';
-import { FedaPayService } from './fedapay.service';
+import { FedaPayRefusedError, FedaPayService } from './fedapay.service';
 import { computeSoldesRetrait, RETRAIT_DELAI_HEURES } from './retrait-balance';
 import { Utilisateur } from '../utilisateur/utilisateur.model';
 import { NotificationService } from '../notification/notification.service';
@@ -91,6 +91,7 @@ export class RetraitService {
    * Demande de retrait : le montant est réservé dans une transaction verrouillée sur le commerçant
    * (deux demandes simultanées ne peuvent pas dépenser le même solde), puis le payout FedaPay est lancé.
    * Si FedaPay refuse, le retrait passe en « échoué » et le montant redevient disponible.
+   * Si FedaPay ne répond pas à l'envoi, il reste « en cours » : rendre le montant permettrait un double versement.
    */
   request(merchantId: number, body: { montant?: unknown; mode?: unknown; telephone?: unknown }) {
     return this.launch(merchantId, body, 'commercant', null);
@@ -133,30 +134,54 @@ export class RetraitService {
       return { retrait, merchant };
     });
 
+    const repo = this.dataSource.getRepository(Retrait);
+    let payoutId: string;
     try {
-      const payout = await this.fedapay.createAndStartPayout({
+      const payout = await this.fedapay.createPayout({
         amount: montant, mode, phone: telephone, country: this.country, reference: retrait.reference,
         customer: { firstname: merchant.prenom || 'Commerçant', lastname: merchant.nom || 'Orion', email: merchant.email },
       });
-      retrait.fedapayPayoutId = payout.id;
+      payoutId = payout.id;
+      // Gardé avant l'envoi : même si la suite échoue, le retrait reste rattaché à son payout.
+      await repo.update({ id: retrait.id }, { fedapayPayoutId: payoutId, fedapayStatut: payout.status });
+      retrait.fedapayPayoutId = payoutId;
       retrait.fedapayStatut = payout.status;
-      retrait.statut = FedaPayService.payoutStatusToRetrait(payout.status);
-      if (retrait.statut === 'echoue') retrait.erreur = `Payout FedaPay ${payout.status}`;
-      await this.dataSource.getRepository(Retrait).save(retrait);
-      if (retrait.statut !== 'en_cours') {
-        await this.notifications.notifyWithdrawal(merchantId, retrait.id, montant, retrait.statut === 'envoye', retrait.erreur);
-      }
-      return retrait;
     } catch (error) {
-      const message = error instanceof HttpException ? error.message : 'FedaPay est momentanément indisponible.';
-      this.logger.error(`Payout refusé pour ${retrait.reference} : ${message}`);
-      retrait.statut = 'echoue';
-      retrait.erreur = message;
-      await this.dataSource.getRepository(Retrait).save(retrait);
-      await this.notifications.notifyAdmins(`admin-retrait-${retrait.id}-failed`, 'admin_withdrawal_failed', 'Un retrait a échoué',
-        `Le retrait ${retrait.reference} (${montant.toLocaleString('fr-FR')} FCFA) n’a pas pu être lancé : ${message}`, retrait.id);
-      throw new BadRequestException(`Le retrait n’a pas pu être lancé : ${message} Le montant reste disponible dans votre portefeuille.`);
+      // Le payout n'a pas été déclenché : aucun argent n'est parti.
+      return this.failLaunch(retrait, error);
     }
+
+    let status: string;
+    try {
+      status = await this.fedapay.startPayout(payoutId);
+    } catch (error) {
+      if (error instanceof FedaPayRefusedError) return this.failLaunch(retrait, error);
+      // Réponse perdue : l'argent est peut-être parti. Le montant reste réservé jusqu'au statut réel (webhook ou « actualiser »).
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.error(`Envoi du payout ${payoutId} incertain pour ${retrait.reference} : ${message}`);
+      await this.notifications.notifyAdmins(`admin-retrait-${retrait.id}-uncertain`, 'admin_withdrawal_failed', 'Retrait à vérifier chez FedaPay',
+        `Le retrait ${retrait.reference} (${montant.toLocaleString('fr-FR')} FCFA) est sans réponse de FedaPay. Vérifiez le payout ${payoutId} : s’il est encore « en attente », lancez-le depuis FedaPay.`, retrait.id);
+      return retrait;
+    }
+
+    const statut = FedaPayService.payoutStatusToRetrait(status);
+    const erreur = statut === 'echoue' ? `Payout FedaPay ${status}` : null;
+    // Un webhook a pu terminer le retrait entre-temps : on n'écrase jamais un statut final.
+    const claim = await repo.update({ id: retrait.id, statut: 'en_cours' }, { statut, fedapayStatut: status, erreur });
+    if (!claim.affected) return (await repo.findOne({ where: { id: retrait.id } })) ?? retrait;
+    Object.assign(retrait, { statut, fedapayStatut: status, erreur });
+    if (statut !== 'en_cours') await this.notifications.notifyWithdrawal(merchantId, retrait.id, montant, statut === 'envoye', erreur);
+    return retrait;
+  }
+
+  /** Lancement refusé avec certitude : le retrait passe en « échoué » et le montant redevient disponible. */
+  private async failLaunch(retrait: Retrait, error: unknown): Promise<never> {
+    const message = error instanceof HttpException ? error.message : 'FedaPay est momentanément indisponible.';
+    this.logger.error(`Payout refusé pour ${retrait.reference} : ${message}`);
+    await this.dataSource.getRepository(Retrait).update({ id: retrait.id, statut: 'en_cours' }, { statut: 'echoue', erreur: message });
+    await this.notifications.notifyAdmins(`admin-retrait-${retrait.id}-failed`, 'admin_withdrawal_failed', 'Un retrait a échoué',
+      `Le retrait ${retrait.reference} (${retrait.montant.toLocaleString('fr-FR')} FCFA) n’a pas pu être lancé : ${message}`, retrait.id);
+    throw new BadRequestException(`Le retrait n’a pas pu être lancé : ${message} Le montant reste disponible dans votre portefeuille.`);
   }
 
   /** Relit le statut chez FedaPay (secours si le webhook n'est pas encore arrivé). */

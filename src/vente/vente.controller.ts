@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Headers, Param, Post, Put, Query, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Delete, ForbiddenException, Get, Header, Headers, Param, Post, Put, Query, StreamableFile, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { VenteService } from './vente.service';
 import { Vente } from './vente.model';
@@ -30,6 +30,13 @@ export class VenteController {
   async findMyPurchases(@Headers('authorization') authorization: string) {
     const userId = await this.getSession(authorization);
     return this.venteService.findByUtilisateur(userId);
+  }
+
+  @Get('mes-achats/:id/facture')
+  @Header('Cache-Control', 'private, no-store')
+  async downloadInvoice(@Param('id') id: string, @Headers('authorization') authorization: string) {
+    const { pdf, fileName } = await this.venteService.invoice(await this.getSession(authorization), Number(id));
+    return new StreamableFile(pdf, { type: 'application/pdf', disposition: `attachment; filename="${fileName}"` });
   }
 
   @Get('seller/analytics')

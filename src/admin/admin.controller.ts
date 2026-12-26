@@ -1,13 +1,10 @@
 import { BadRequestException, Controller, Get, Put, Post, Patch, Delete, Param, UploadedFiles, UploadedFile, UseGuards, UseInterceptors, Body } from '@nestjs/common';
 import { FileFieldsInterceptor, FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname } from 'path';
-import { existsSync, mkdirSync } from 'fs';
+import { imageUpload } from '../upload/safe-storage';
 import { AdminService } from './admin.service';
 import { AdminGuard } from './admin.guard';
 import { OrderStatusService } from './order-status.service';
 import { Public } from '../auth/public.decorator';
-import { getUploadRoot } from '../upload/upload-root';
 
 @Controller()
 export class AdminController {
@@ -62,18 +59,7 @@ export class AdminController {
 
   @Post('admin/about/team')
   @UseGuards(AdminGuard)
-  @UseInterceptors(FileInterceptor('photo', {
-    storage: diskStorage({
-      destination: (_req, _file, callback) => {
-        const directory = getUploadRoot();
-        if (!existsSync(directory)) mkdirSync(directory, { recursive: true });
-        callback(null, directory);
-      },
-      filename: (_req, file, callback) => callback(null, `about-${Date.now()}-${Math.round(Math.random() * 1e9)}${extname(file.originalname)}`),
-    }),
-    limits: { fileSize: 5 * 1024 * 1024 },
-    fileFilter: (_req, file, callback) => callback(file.mimetype.startsWith('image/') ? null : new BadRequestException('Seules les images sont acceptées.'), file.mimetype.startsWith('image/')),
-  }))
+  @UseInterceptors(FileInterceptor('photo', imageUpload({ prefix: 'about-' })))
   async createAboutTeamMember(@Body() body: { name: string; role: string; bio?: string; position?: number }, @UploadedFile() photo?: Express.Multer.File) {
     try { return await this.admin.saveAboutTeamMember(body, photo?.filename); }
     catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Impossible de créer ce profil.'); }
@@ -81,11 +67,7 @@ export class AdminController {
 
   @Patch('admin/about/team/:id')
   @UseGuards(AdminGuard)
-  @UseInterceptors(FileInterceptor('photo', {
-    storage: diskStorage({ destination: (_req, _file, callback) => { const directory = getUploadRoot(); if (!existsSync(directory)) mkdirSync(directory, { recursive: true }); callback(null, directory); }, filename: (_req, file, callback) => callback(null, `about-${Date.now()}-${Math.round(Math.random() * 1e9)}${extname(file.originalname)}`) }),
-    limits: { fileSize: 5 * 1024 * 1024 },
-    fileFilter: (_req, file, callback) => callback(file.mimetype.startsWith('image/') ? null : new BadRequestException('Seules les images sont acceptées.'), file.mimetype.startsWith('image/')),
-  }))
+  @UseInterceptors(FileInterceptor('photo', imageUpload({ prefix: 'about-' })))
   async updateAboutTeamMember(@Param('id') id: string, @Body() body: { name: string; role: string; bio?: string; position?: number }, @UploadedFile() photo?: Express.Multer.File) {
     try { return await this.admin.saveAboutTeamMember(body, photo?.filename, Number(id)); }
     catch (error) { throw new BadRequestException(error instanceof Error ? error.message : 'Impossible de modifier ce profil.'); }
@@ -117,23 +99,7 @@ export class AdminController {
   @UseGuards(AdminGuard)
   @UseInterceptors(FileFieldsInterceptor([
     { name: 'heroImagesFiles', maxCount: 3 },
-  ], {
-    storage: diskStorage({
-      destination: (_request, _file, callback) => {
-        const directory = getUploadRoot();
-        if (!existsSync(directory)) mkdirSync(directory, { recursive: true });
-        callback(null, directory);
-      },
-      filename: (_request, file, callback) => {
-        callback(null, `site-${Date.now()}-${Math.round(Math.random() * 1e9)}${extname(file.originalname)}`);
-      },
-    }),
-    limits: { fileSize: 8 * 1024 * 1024 },
-    fileFilter: (_request, file, callback) => {
-      const isImage = file.mimetype.startsWith('image/');
-      callback(isImage ? null : new BadRequestException('Seules les images sont acceptées.'), isImage);
-    },
-  }))
+  ], imageUpload({ prefix: 'site-' }, { fileSize: 8 * 1024 * 1024 })))
   async updateSiteSettings(
     @Body() body: { heroImages?: string; carouselProductIds?: string },
     @UploadedFiles() files: { heroImagesFiles?: Express.Multer.File[] },

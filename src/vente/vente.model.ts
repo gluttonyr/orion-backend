@@ -41,6 +41,10 @@ export class Vente {
   @Column({ type: 'double precision', nullable: true, select: false })
   livraisonLongitude!: number | null;
 
+  /** Livraison : jour au plus tard choisi par le client (AAAA-MM-JJ). */
+  @Column({ type: 'date', nullable: true })
+  livraisonSouhaitee!: string | null;
+
   /** Distance estimée par la route, boutiques → client. */
   @Column({ type: 'float', nullable: true })
   distanceKm!: number | null;

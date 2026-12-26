@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, IsNull, Repository } from 'typeorm';
 import { Notification } from './notification.model';
+import { PushService } from './push.service';
 import type { Vente } from '../vente/vente.model';
 import { Utilisateur, UserRole } from '../utilisateur/utilisateur.model';
 
@@ -11,7 +12,10 @@ const fcfa = (amount: number | string) => `${Number(amount || 0).toLocaleString(
 export class NotificationService {
   private readonly logger = new Logger(NotificationService.name);
 
-  constructor(@InjectRepository(Notification) private readonly notifications: Repository<Notification>) {}
+  constructor(
+    @InjectRepository(Notification) private readonly notifications: Repository<Notification>,
+    private readonly push: PushService,
+  ) {}
 
   async listForUser(userId: number) {
     const [items, rows] = await Promise.all([
@@ -89,7 +93,8 @@ export class NotificationService {
       title: 'Remise de commande confirmée',
       message,
       referenceId: saleId,
-    });
+      // Le client a le colis en main : seul le vendeur a besoin d'être alerté.
+    }, userId === merchantId);
   }
 
   async notifyMissionApplication(merchantId: number, missionId: number, candidateId: number, missionTitle: string) {
@@ -171,12 +176,16 @@ export class NotificationService {
     }
   }
 
-  private async insertOnce(data: Pick<Notification, 'userId' | 'eventKey' | 'type' | 'title' | 'message' | 'referenceId'>) {
-    await this.notifications.createQueryBuilder()
+  private async insertOnce(data: Pick<Notification, 'userId' | 'eventKey' | 'type' | 'title' | 'message' | 'referenceId'>, ring = true) {
+    const result = await this.notifications.createQueryBuilder()
       .insert()
       .into(Notification)
       .values({ ...data, readAt: null })
       .orIgnore()
+      .returning('id')
       .execute();
+    // Déjà enregistrée : le téléphone a déjà sonné. Sans attendre : l'envoi ne doit pas ralentir un paiement.
+    const [created] = (result.raw ?? []) as Array<{ id: number }>;
+    if (created && ring) void this.push.send(data.userId, { id: created.id, type: data.type, title: data.title, message: data.message });
   }
 }

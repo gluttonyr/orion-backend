@@ -21,6 +21,9 @@ export class UploadController {
     const filePath = path.resolve(uploadRoot, relativePath);
     if (!filePath.startsWith(`${uploadRoot}${path.sep}`)) return res.sendStatus(400);
     if (!fs.existsSync(filePath)) return res.sendStatus(404);
+    // Un ancien fichier piégé (page web ou dessin SVG) ouvert directement ne peut rien exécuter.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "script-src 'none'; sandbox");
     return res.sendFile(filePath);
 }
 }

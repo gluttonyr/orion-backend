@@ -88,7 +88,7 @@ export class PanierService {
   // GET ALL
   async findAll() {
     return this.repo.find({
-      relations: ['utilisateur', 'produits']
+      relations: ['produits']
     });
   }
 
@@ -96,7 +96,7 @@ export class PanierService {
   async findOne(id: number) {
     const panier = await this.repo.findOne({
       where: { id },
-      relations: ['utilisateur', 'produits']
+      relations: ['produits']
     });
 
     if (!panier) {
@@ -110,7 +110,7 @@ export class PanierService {
   async findByUtilisateur(utilisateurId: number) {
     return this.repo.find({
       where: { utilisateurId },
-      relations: ['utilisateur', 'produits']
+      relations: ['produits']
     });
   }
 

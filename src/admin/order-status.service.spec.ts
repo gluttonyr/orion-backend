@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { OrderStatusService } from './order-status.service';
 import { TransactionStatus } from '../transaction/transaction.model';
 
-function setup(statut: string, options: { pending?: number[]; stockOk?: boolean } = {}) {
+function setup(statut: string, options: { pending?: number[]; stockOk?: boolean; released?: boolean } = {}) {
   const order = { id: 21, reference: 'REF-21', statut, produits: [{ id: 8, nom: 'Fraise', proprietaireId: 9 }], quantites: [2], prix_unitaires: [200] };
   const stockUpdates: string[] = [];
   const updates: Array<{ entity: string; criteria: unknown; values: any }> = [];
@@ -20,7 +20,7 @@ function setup(statut: string, options: { pending?: number[]; stockOk?: boolean 
       return builder;
     }),
     findOne: jest.fn().mockResolvedValue(order),
-    find: jest.fn().mockResolvedValue((options.pending ?? []).map((id) => ({ id, status: TransactionStatus.PENDING }))),
+    find: jest.fn().mockResolvedValue((options.pending ?? []).map((id) => ({ id, status: TransactionStatus.PENDING, stockReserved: !options.released }))),
     update: jest.fn(async (entity: { name: string }, criteria: unknown, values: unknown) => { updates.push({ entity: entity.name, criteria, values }); }),
   };
   const dataSource = { transaction: jest.fn((work: (m: typeof manager) => unknown) => work(manager)) };
@@ -45,6 +45,15 @@ describe('OrderStatusService', () => {
     await service.changeStatus(21, 'echouee');
     expect(stockUpdates).toEqual(['stock + 2']);
     expect(updates).toContainEqual({ entity: 'Transaction', criteria: [5], values: { status: TransactionStatus.FAILED, stockReserved: false } });
+  });
+
+  it('n’ajoute pas deux fois le stock déjà rendu par un paiement abandonné, et le reprend si la commande est payée', async () => {
+    const failed = setup('en_attente', { pending: [5], released: true });
+    await failed.service.changeStatus(21, 'echouee');
+    expect(failed.stockUpdates).toEqual([]);
+    const paid = setup('en_attente', { pending: [5], released: true });
+    await paid.service.changeStatus(21, 'payee');
+    expect(paid.stockUpdates).toEqual(['stock - 2']);
   });
 
   it('reserves the stock again when a failed order is reactivated', async () => {

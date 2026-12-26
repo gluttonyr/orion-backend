@@ -89,7 +89,7 @@ export class MissionService {
       return [{
         ...missionDetails,
         candidature: application,
-        commercant: mission.commercant ? this.publicUser(mission.commercant) : null,
+        commercant: mission.commercant ? this.displayUser(mission.commercant) : null,
       }];
     });
   }
@@ -104,7 +104,7 @@ export class MissionService {
     }
     return {
       ...mission,
-      commercant: mission.commercant ? this.publicUser(mission.commercant) : null,
+      commercant: mission.commercant ? this.displayUser(mission.commercant) : null,
       candidatures: [],
     };
   }
@@ -191,6 +191,11 @@ export class MissionService {
       await this.notifications.notifyMissionApplicationStatus(userId, mission.id, mission.titre, status === 'acceptee');
     }
     return candidate;
+  }
+
+  /** Vu par tout le monde : jamais l'e-mail, le téléphone ni l'adresse. Le contact passe par la messagerie. */
+  private displayUser(user: Utilisateur) {
+    return { id: user.id, nom: user.nom, prenom: user.prenom, image: user.image };
   }
 
   private publicUser(user: Utilisateur) {

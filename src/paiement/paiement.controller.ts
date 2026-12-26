@@ -55,9 +55,10 @@ export class PaiementController {
   @Get('livraison/caisse')
   @Roles('GESTIONNAIRE_LIVRAISON')
   async caisseLivraison(@CurrentUser() user: CurrentUserClaims) {
-    const { service } = await this.livraisonService.managerContext(user.id);
-    const [retraits, soldes] = await Promise.all([this.retraitService.listDelivery(service.id), this.retraitService.deliverySoldes(service.id)]);
-    return { soldes, retraits, options: this.retraitService.modes() };
+    const context = await this.livraisonService.managerContext(user.id);
+    const { service } = context;
+    const [retraits, soldes, revenus] = await Promise.all([this.retraitService.listDelivery(service.id), this.retraitService.deliverySoldes(service.id), this.livraisonService.earnings(context)]);
+    return { soldes, retraits, ...revenus, options: this.retraitService.modes() };
   }
 
   @Post('livraison/retraits')
