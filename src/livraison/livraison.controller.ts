@@ -46,11 +46,11 @@ export class LivraisonController {
     return this.livraisons.createManager(id, body);
   }
 
-  /** Nouveau lien pour un gestionnaire qui n'a pas encore choisi son mot de passe (lien perdu ou expiré). */
-  @Post('admin/gestionnaires-livraison/:id/lien')
+  @Patch('admin/gestionnaires-livraison/:id/mot-de-passe')
   @UseGuards(AdminGuard)
-  @HttpCode(200)
-  managerLink(@Param('id', ParseIntPipe) id: number) { return this.livraisons.managerLink(id); }
+  setManagerPassword(@Param('id', ParseIntPipe) id: number, @Body() body: { motDePasse?: unknown }) {
+    return this.livraisons.setManagerPassword(id, body?.motDePasse);
+  }
 
   // --- Gestionnaire d'un service de livraison
   @Get('livraison/apercu')

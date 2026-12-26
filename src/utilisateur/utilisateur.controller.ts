@@ -60,20 +60,7 @@ export class UtilisateurController {
     return result;
   }
 
-  /** Première connexion d'un gestionnaire depuis son lien personnel : il n'a jamais eu de mot de passe avant. */
-  @Post('activation')
-  @Public()
-  @HttpCode(200)
-  activer(@Body() body: { jeton?: unknown; motDePasse?: unknown }) { return this.userService.activer(body?.jeton, body?.motDePasse); }
-
   // GET ALL USERS
-  /** Première connexion d'un gestionnaire de livraison : il choisit son propre mot de passe. */
-  @Post('mot-de-passe-initial')
-  @HttpCode(200)
-  setInitialPassword(@CurrentUser() user: CurrentUserClaims, @Body() body: { motDePasse?: unknown }) {
-    return this.userService.setInitialPassword(user.id, body?.motDePasse);
-  }
-
   @Get()
   @Roles('ADMIN')
   async findAll(@Headers('authorization') authorization: string) { await this.requireAdmin(authorization); return this.userService.findAll();}

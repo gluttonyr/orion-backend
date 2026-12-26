@@ -6,7 +6,6 @@ import { UploadService } from "./upload.service";
 import { JwtService } from "@nestjs/jwt";
 import { UserRole } from "./utilisateur.model";
 import { normalizePhone, parsePhone } from "./phone";
-import { jetonValide, lireJeton } from "./activation";
 
 const countryByDialCode: Record<string, string> = {
   '+20': 'Égypte', '+211': 'Soudan du Sud', '+212': 'Maroc', '+213': 'Algérie', '+216': 'Tunisie', '+218': 'Libye',
@@ -169,33 +168,6 @@ export class UtilisateurService implements OnModuleInit {
     return {
       access_token: token, 
       user: userWithoutPassword,};
-  }
-
-  /** Première connexion : le compte remplace son mot de passe provisoire par le sien. */
-  async setInitialPassword(userId: number, rawPassword: unknown) {
-    if (typeof rawPassword !== 'string' || rawPassword.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
-    const user = await this.repo.findOne({ where: { id: userId } });
-    if (!user) throw new UnauthorizedException('Compte introuvable. Reconnectez-vous.');
-    if (!user.doitChangerMotDePasse) throw new BadRequestException('Votre mot de passe est déjà défini. Utilisez « Mot de passe oublié » pour le changer.');
-    if (await bcrypt.compare(rawPassword, user.password)) throw new BadRequestException('Choisissez un mot de passe différent du mot de passe provisoire.');
-    user.password = await bcrypt.hash(rawPassword, await bcrypt.genSalt());
-    user.doitChangerMotDePasse = false;
-    await this.repo.save(user);
-    return { ok: true };
-  }
-
-  /** Lien reçu par un nouveau gestionnaire : il choisit son mot de passe, et le lien ne sert plus. */
-  async activer(jeton: unknown, rawPassword: unknown) {
-    const lu = lireJeton(jeton);
-    const user = lu ? await this.repo.findOne({ where: { id: lu.id } }) : null;
-    if (!lu || !user || !user.doitChangerMotDePasse || !jetonValide(lu, user)) {
-      throw new BadRequestException('Ce lien n’est plus valable. Demandez-en un nouveau à l’administrateur Orion, ou connectez-vous si votre mot de passe est déjà choisi.');
-    }
-    if (typeof rawPassword !== 'string' || rawPassword.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
-    user.password = await bcrypt.hash(rawPassword, await bcrypt.genSalt());
-    user.doitChangerMotDePasse = false;
-    await this.repo.save(user);
-    return { email: user.email };
   }
 
   // FIND ALL

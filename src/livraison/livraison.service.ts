@@ -4,9 +4,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, IsNull } from 'typeorm';
 import * as bcrypt from 'bcrypt';
 import * as QRCode from 'qrcode';
-import { randomBytes, randomInt } from 'crypto';
+import { randomInt } from 'crypto';
 import { Utilisateur, UserRole } from '../utilisateur/utilisateur.model';
-import { ACTIVATION_JOURS, creerJeton } from '../utilisateur/activation';
 import { Vente } from '../vente/vente.model';
 import { VenteRemise } from '../vente/vente-remise.model';
 import { NotificationService } from '../notification/notification.service';
@@ -44,6 +43,14 @@ const checkedPhone = (value: unknown, current?: string | null): string => {
   if (!phone) throw new BadRequestException('Ce numéro de téléphone n’est pas valide. Vérifiez-le (exemple : +228 90 11 23 45).');
   return phone;
 };
+
+function checkPassword(value: unknown): asserts value is string {
+  if (typeof value !== 'string' || value.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
+}
+async function hashedPassword(value: unknown): Promise<string> {
+  checkPassword(value);
+  return bcrypt.hash(value, await bcrypt.genSalt());
+}
 
 /** Sans nouvelle de l'application depuis ce délai, la page web du livreur peut prendre le relais. */
 const APP_PRIORITY_MS = 30_000;
@@ -138,7 +145,7 @@ export class LivraisonService {
     const ids = services.map((service) => service.id);
     const managers = await this.dataSource.getRepository(Utilisateur).find({
       where: { role: UserRole.GESTIONNAIRE_LIVRAISON, serviceLivraisonId: In(ids) },
-      select: { id: true, prenom: true, nom: true, email: true, contact: true, serviceLivraisonId: true, doitChangerMotDePasse: true },
+      select: { id: true, prenom: true, nom: true, email: true, contact: true, serviceLivraisonId: true },
     });
     const couriers = await this.dataSource.getRepository(Livreur).createQueryBuilder('livreur')
       .select('livreur.serviceLivraisonId', 'serviceId').addSelect('COUNT(*)', 'total')
@@ -151,7 +158,7 @@ export class LivraisonService {
     return services.map((service) => ({
       ...service,
       gestionnaires: managers.filter((manager) => manager.serviceLivraisonId === service.id)
-        .map(({ id, prenom, nom, email, contact, doitChangerMotDePasse }) => ({ id, prenom, nom, email, telephone: contact, enAttente: Boolean(doitChangerMotDePasse) })),
+        .map(({ id, prenom, nom, email, contact }) => ({ id, prenom, nom, email, telephone: contact })),
       livreurs: Number(couriers.find((row) => Number(row.serviceId) === service.id)?.total ?? 0),
       livraisonsTerminees: Number(delivered.find((row) => Number(row.serviceId) === service.id)?.total ?? 0),
     }));
@@ -178,24 +185,18 @@ export class LivraisonService {
   async createManager(serviceId: number, input: AccountInput) {
     const service = await this.dataSource.getRepository(ServiceLivraison).findOne({ where: { id: serviceId } });
     if (!service) throw new NotFoundException('Service de livraison introuvable.');
-    // Personne ne connaît ce premier mot de passe : le gestionnaire choisit le sien avec son lien personnel.
-    const user = await this.createAccount(this.dataSource.manager, { ...input, motDePasse: randomBytes(32).toString('base64url') }, UserRole.GESTIONNAIRE_LIVRAISON, serviceId);
-    const jeton = creerJeton(user);
-    await this.sendMail(user, deliveryEmail({
-      firstName: user.prenom, kicker: 'BIENVENUE', title: 'Votre espace livraison Orion',
-      intro: `vous êtes maintenant gestionnaire de ${service.nom}. Choisissez votre mot de passe pour ouvrir votre tableau de bord.`,
-      lines: [['E-mail de connexion', user.email], ['Lien valable', `${ACTIVATION_JOURS} jours`]],
-      ctaLabel: 'Choisir mon mot de passe', ctaPath: `/activer-mon-compte#${jeton}`,
-    }));
-    return { id: user.id, prenom: user.prenom, nom: user.nom, email: user.email, telephone: user.contact, jeton };
+    const user = await this.createAccount(this.dataSource.manager, input, UserRole.GESTIONNAIRE_LIVRAISON, serviceId);
+    return { id: user.id, prenom: user.prenom, nom: user.nom, email: user.email, telephone: user.contact };
   }
 
-  /** Lien à redonner tant que le gestionnaire n'a pas choisi son mot de passe. */
-  async managerLink(id: number) {
-    const user = await this.dataSource.getRepository(Utilisateur).findOne({ where: { id, role: UserRole.GESTIONNAIRE_LIVRAISON } });
+  /** Le mot de passe d'un gestionnaire est choisi, et changé si besoin, par l'administration. */
+  async setManagerPassword(id: number, motDePasse: unknown) {
+    const repo = this.dataSource.getRepository(Utilisateur);
+    // Uniquement un gestionnaire : cette route ne doit jamais toucher le compte d'un client ou d'un administrateur.
+    const user = await repo.findOne({ where: { id, role: UserRole.GESTIONNAIRE_LIVRAISON } });
     if (!user) throw new NotFoundException('Gestionnaire introuvable.');
-    if (!user.doitChangerMotDePasse) throw new BadRequestException('Ce gestionnaire a déjà choisi son mot de passe. S’il l’a perdu, il utilise « Mot de passe oublié ».');
-    return { id: user.id, prenom: user.prenom, nom: user.nom, email: user.email, telephone: user.contact, jeton: creerJeton(user) };
+    await repo.update(user.id, { password: await hashedPassword(motDePasse) });
+    return { ok: true };
   }
 
   // ---------------------------------------------------------------- prix de livraison
@@ -421,8 +422,7 @@ export class LivraisonService {
       if (input.nom !== undefined) user.nom = text(input.nom, 80) || user.nom;
       if (input.telephone !== undefined) user.contact = text(input.telephone, 30) ? checkedPhone(input.telephone, user.contact) : user.contact;
       if (input.motDePasse !== undefined && input.motDePasse !== '') {
-        if (typeof input.motDePasse !== 'string' || input.motDePasse.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
-        user.password = await bcrypt.hash(input.motDePasse, await bcrypt.genSalt());
+        user.password = await hashedPassword(input.motDePasse);
       }
       if (photo) user.image = photo;
       await manager.save(Utilisateur, user);
@@ -757,8 +757,8 @@ export class LivraisonService {
   }
 
   /**
-   * Crée un compte de connexion. Livreur : mot de passe choisi par son gestionnaire. Gestionnaire : il choisit
-   * lui-même son mot de passe, avec le lien personnel reçu à la création.
+   * Crée un compte de connexion. Le mot de passe est donné par celui qui crée le compte : l'administration pour un
+   * gestionnaire, le gestionnaire pour un livreur.
    */
   private async createAccount(manager: EntityManager, input: AccountInput, role: UserRole, serviceId: number, image?: string) {
     const prenom = text(input.prenom, 80);
@@ -768,14 +768,13 @@ export class LivraisonService {
     if (!EMAIL_RE.test(email)) throw new BadRequestException('Indiquez une adresse e-mail valide : elle sert d’identifiant de connexion.');
     if (!text(input.telephone, 30)) throw new BadRequestException('Indiquez un numéro de téléphone.');
     const telephone = checkedPhone(input.telephone);
-    if (typeof input.motDePasse !== 'string' || input.motDePasse.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
+    checkPassword(input.motDePasse);
     const taken = await manager.getRepository(Utilisateur).createQueryBuilder('user').where('LOWER(TRIM(user.email)) = :email', { email }).getExists();
     if (taken) throw new ConflictException('Cette adresse e-mail est déjà utilisée par un autre compte.');
     try {
       return await manager.save(Utilisateur, manager.create(Utilisateur, {
         prenom, nom, email, contact: telephone, role, serviceLivraisonId: serviceId, ...(image ? { image } : {}),
-        doitChangerMotDePasse: role === UserRole.GESTIONNAIRE_LIVRAISON,
-        password: await bcrypt.hash(input.motDePasse, await bcrypt.genSalt()),
+        password: await hashedPassword(input.motDePasse),
       }));
     } catch (error) {
       if ((error as { code?: string })?.code === '23505') throw new ConflictException('Cette adresse e-mail est déjà utilisée par un autre compte.');
