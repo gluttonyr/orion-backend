@@ -77,7 +77,7 @@ export function mapsLink(point: Point) {
   return `https://www.google.com/maps/search/?api=1&query=${point.latitude},${point.longitude}`;
 }
 
-function haversineKm(a: Point, b: Point) {
+export function haversineKm(a: Point, b: Point) {
   const rad = (deg: number) => deg * Math.PI / 180;
   const dLat = rad(b.latitude - a.latitude); const dLng = rad(b.longitude - a.longitude);
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(dLng / 2) ** 2;

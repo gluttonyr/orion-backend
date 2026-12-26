@@ -5,6 +5,7 @@ import { UtilisateurRepository } from "./utilisateur.repository";
 import { UploadService } from "./upload.service";
 import { JwtService } from "@nestjs/jwt";
 import { UserRole } from "./utilisateur.model";
+import { normalizePhone, parsePhone } from "./phone";
 
 const countryByDialCode: Record<string, string> = {
   '+20': 'Égypte', '+211': 'Soudan du Sud', '+212': 'Maroc', '+213': 'Algérie', '+216': 'Tunisie', '+218': 'Libye',
@@ -84,12 +85,14 @@ export class UtilisateurService implements OnModuleInit {
     const dialCode = user.indicatifPays?.trim();
     const country = dialCode ? countryByDialCode[dialCode] : undefined;
     if (!dialCode || !country) throw new BadRequestException('Choisissez un indicatif de pays valide.');
-    const phone = user.contact?.trim();
+    const phone = typeof user.contact === 'string' ? user.contact.trim() : '';
     if (!phone) throw new BadRequestException('Le numéro de téléphone est obligatoire.');
     if (phone.startsWith('+') && !phone.startsWith(dialCode)) {
       throw new BadRequestException('Le numéro de téléphone doit correspondre à l’indicatif du pays choisi.');
     }
-    user.contact = phone.startsWith(dialCode) ? phone : `${dialCode} ${phone}`;
+    const contact = normalizePhone(phone, dialCode);
+    if (!contact) throw new BadRequestException(`Ce numéro de téléphone n’est pas valide pour le pays choisi (${country}).`);
+    user.contact = contact;
     user.pays = country;
     const existingUser = await this.repo
       .createQueryBuilder('user')
@@ -241,6 +244,14 @@ export class UtilisateurService implements OnModuleInit {
       throw new BadRequestException('Le rôle du compte ne peut pas être modifié après sa création.');
     }
 
+    // Un ancien numéro mal saisi ne bloque pas le profil : seul un numéro modifié est contrôlé.
+    if (editableData.contact !== undefined && editableData.contact !== (user.contact ?? '')) {
+      const dialCode = Object.keys(countryByDialCode).find((code) => countryByDialCode[code] === user.pays) ?? '+228';
+      const contact = parsePhone(editableData.contact, dialCode);
+      if (!contact) throw new BadRequestException('Ce numéro de téléphone n’est pas valide. Vérifiez-le, avec son indicatif (exemple : +228 90 11 23 45).');
+      editableData.contact = contact;
+    }
+
     // Si image envoyée
     if (file) {
       const imagePath = this.uploadService.saveProfileImage(file);
@@ -260,7 +271,7 @@ export class UtilisateurService implements OnModuleInit {
       updatedUser = await this.repo.save(user);
     } catch (error) {
       if ((error as { code?: string })?.code === '23505') {
-        throw new ConflictException('Cette adresse e-mail est dÃ©jÃ  utilisÃ©e.');
+        throw new ConflictException('Cette adresse e-mail est déjà utilisée.');
       }
       throw error;
     }

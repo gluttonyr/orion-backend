@@ -1,15 +1,12 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { MulterModule } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import * as fs from 'fs';
-import * as path from 'path';
 import { Short } from './short.model';
 import { ShortComment, ShortLike } from './short-social.model';
 import { Utilisateur } from '../utilisateur/utilisateur.model';
 import { Produit } from '../produit/produit.model';
 import { ShortController } from './short.controller';
-import { getUploadRoot } from '../upload/upload-root';
+import { safeStorage } from '../upload/safe-storage';
 import { ShortService } from './short.service';
 
 @Module({
@@ -17,18 +14,7 @@ import { ShortService } from './short.service';
     TypeOrmModule.forFeature([Short, ShortLike, ShortComment, Utilisateur, Produit]),
     // Video uploads need a separate limit from the 5 MB image upload module.
     MulterModule.register({
-      storage: diskStorage({
-        destination: (_req, _file, callback) => {
-          const uploadRoot = getUploadRoot();
-          const shortDir = path.join(uploadRoot, 'shorts');
-          fs.mkdirSync(shortDir, { recursive: true });
-          callback(null, shortDir);
-        },
-        filename: (_req, file, callback) => {
-          const extension = path.extname(file.originalname).toLowerCase();
-          callback(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${extension}`);
-        },
-      }),
+      storage: safeStorage({ folder: 'shorts', videoFields: ['video'] }),
       limits: { fileSize: 150 * 1024 * 1024, files: 2 },
     }),
   ],

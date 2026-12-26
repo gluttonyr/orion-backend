@@ -3,6 +3,8 @@ import {
   BadRequestException,
   Logger,
   Injectable,
+  OnApplicationBootstrap,
+  OnModuleDestroy,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -10,7 +12,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { Webhook } from 'fedapay';
 import { randomUUID } from 'crypto';
-import { DataSource, EntityManager, In, Not } from 'typeorm';
+import { DataSource, EntityManager, In, LessThan, Not } from 'typeorm';
 import { getProductSellingPrice, Produit } from '../produit/produit.model';
 import { ProduitService } from '../produit/produit.service';
 import { Transaction, TransactionStatus } from '../transaction/transaction.model';
@@ -27,6 +29,7 @@ import { NotificationService } from '../notification/notification.service';
 import { PlateformeFinanceService } from '../plateforme/plateforme-finance.service';
 import { Retrait, type RetraitStatut } from './retrait.model';
 import { LivraisonService, type DeliveryQuote } from '../livraison/livraison.service';
+import { dateSouhaitee } from '../livraison/date-souhaitee';
 import { mapsLink, pointFromMapsLink, readPoint } from '../livraison/tarif-livraison';
 
 export interface FedaPayCheckoutDto {
@@ -41,6 +44,8 @@ export interface FedaPayCheckoutDto {
   /** Point de livraison posé sur la carte (obligatoire pour la livraison, sauf lien Maps contenant des coordonnées). */
   latitude?: number;
   longitude?: number;
+  /** Livraison : dans combien de jours au plus tard (0 = aujourd'hui, 5 au maximum). Obligatoire. */
+  delaiJours?: number;
 }
 
 const MAPS_HOSTS = new Set(['maps.app.goo.gl', 'goo.gl', 'www.google.com', 'google.com', 'maps.google.com']);
@@ -59,8 +64,20 @@ export function parseDeliveryLocation(value: unknown): string | null {
 
 type FedaPayResource = Record<string, unknown>;
 
+/** Codes par lesquels FedaPay rejette clairement une requête sans l'exécuter. */
+const REFUSED_STATUSES = new Set([400, 401, 403, 404, 422]);
+
+/** FedaPay a répondu et a refusé la requête : rien n'a été exécuté (contrairement à une coupure ou une erreur 5xx). */
+export class FedaPayRefusedError extends BadGatewayException {}
+
+/** Au-delà, les articles d'une commande non payée redeviennent disponibles pour les autres clients. */
+const UNPAID_HOLD_MS = 30 * 60_000;
+const UNPAID_SWEEP_MS = 5 * 60_000;
+
 @Injectable()
-export class FedaPayService {
+export class FedaPayService implements OnApplicationBootstrap, OnModuleDestroy {
+  private sweepTimer?: NodeJS.Timeout;
+  private sweeping = false;
   private readonly logger = new Logger(FedaPayService.name);
 
   constructor(
@@ -76,6 +93,68 @@ export class FedaPayService {
     private readonly plateformeFinance: PlateformeFinanceService,
     private readonly livraisonService: LivraisonService,
   ) {}
+
+  onApplicationBootstrap() {
+    this.sweepTimer = setInterval(() => void this.releaseAbandonedStock(), UNPAID_SWEEP_MS);
+    this.sweepTimer.unref();
+    void this.releaseAbandonedStock();
+  }
+
+  onModuleDestroy() { clearInterval(this.sweepTimer); }
+
+  /**
+   * Rend au catalogue les articles des paiements laissés sans suite. FedaPay est interrogé d'abord : un paiement
+   * réussi dont l'avis s'est perdu est confirmé. Le paiement reste « en attente » car son lien peut encore servir.
+   */
+  async releaseAbandonedStock(): Promise<number> {
+    if (this.sweeping) return 0;
+    this.sweeping = true;
+    let released = 0;
+    try {
+      const abandoned = await this.dataSource.getRepository(Transaction).find({
+        where: { status: TransactionStatus.PENDING, stockReserved: true, createdAt: LessThan(new Date(Date.now() - UNPAID_HOLD_MS)) },
+        relations: ['vente', 'vente.produits'], order: { id: 'ASC' }, take: 200,
+      });
+      for (const transaction of abandoned) {
+        try {
+          if (transaction.providerTransactionId) {
+            try {
+              if ((await this.confirmPayment(transaction)).status !== TransactionStatus.PENDING) continue;
+            } catch (error) {
+              // FedaPay injoignable : on ne sait pas si c'est payé, nouvel essai au prochain passage.
+              if (!(error instanceof FedaPayRefusedError)) throw error;
+            }
+          }
+          if (await this.releaseReservation(transaction)) released += 1;
+        } catch (error) {
+          this.logger.warn(`Stock du paiement ${transaction.id} non libéré : ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+      if (released) this.logger.log(`Stock rendu pour ${released} paiement(s) abandonné(s).`);
+    } catch (error) {
+      this.logger.error(`Contrôle des paiements abandonnés impossible : ${error instanceof Error ? error.message : String(error)}`);
+    } finally { this.sweeping = false; }
+    return released;
+  }
+
+  private releaseReservation(transaction: Transaction) {
+    return this.dataSource.transaction(async (manager) => {
+      // Même verrou que le changement de statut par l'administration.
+      await manager.createQueryBuilder(Vente, 'sale').setLock('pessimistic_write').where('sale.id = :id', { id: transaction.venteId }).getOne();
+      const claim = await manager.update(Transaction, { id: transaction.id, status: TransactionStatus.PENDING, stockReserved: true }, { stockReserved: false });
+      if (!claim.affected) return false;
+      await this.restoreSaleStock(manager, transaction);
+      return true;
+    });
+  }
+
+  /** Clôt un paiement en attente ; « held » dit si ses articles étaient encore réservés à cet instant précis. */
+  private async claimPending(manager: EntityManager, id: number, status: TransactionStatus) {
+    const held = await manager.update(Transaction, { id, status: TransactionStatus.PENDING, stockReserved: true }, { status, stockReserved: false });
+    if (held.affected) return { claimed: true, held: true };
+    const claim = await manager.update(Transaction, { id, status: TransactionStatus.PENDING }, { status, stockReserved: false });
+    return { claimed: Boolean(claim.affected), held: false };
+  }
 
   private get apiKey() {
     const key = this.config.get<string>('FEDAPAY_SECRET_KEY');
@@ -130,7 +209,8 @@ export class FedaPayService {
         ? (payload as { message?: string; error?: string }).message ??
           (payload as { error?: string }).error
         : undefined;
-      throw new BadGatewayException(detail || `FedaPay a refusé la requête (${response.status})`);
+      const message = detail || `FedaPay a refusé la requête (${response.status})`;
+      throw REFUSED_STATUSES.has(response.status) ? new FedaPayRefusedError(message) : new BadGatewayException(message);
     }
     if (!payload || typeof payload !== 'object') {
       throw new BadGatewayException('FedaPay a retourné une réponse invalide');
@@ -164,6 +244,7 @@ export class FedaPayService {
     // Livraison : il faut un point précis (carte, ou lien Maps qui contient des coordonnées).
     const deliveryPoint = mode === 'livraison' ? mapPoint ?? pointFromMapsLink(deliveryLocation) : null;
     if (mode === 'livraison' && !deliveryPoint) throw new BadRequestException('Placez votre point de livraison sur la carte avant de payer.');
+    const livraisonSouhaitee = mode === 'livraison' ? dateSouhaitee(input.delaiJours) : null;
     const customer = await this.utilisateurService.findOne(utilisateurId);
     if (!customer.prenom?.trim() || !customer.nom?.trim() || !customer.email?.trim()) {
       throw new BadRequestException('Complète ton prénom, ton nom et ton e-mail dans ton profil avant de commander');
@@ -192,6 +273,8 @@ export class FedaPayService {
     }
 
     const products = await Promise.all(input.produitIds.map((id) => this.produitService.findPublishedOne(Number(id))));
+    const own = products.find((product) => Number(product.proprietaireId) === Number(utilisateurId));
+    if (own) throw new BadRequestException(`« ${own.nom} » est votre propre produit : vous ne pouvez pas l’acheter. Retirez-le du panier pour continuer.`);
     if (products.some((product, index) => input.quantites[index] > product.stock)) {
       throw new BadRequestException('Le stock est insuffisant pour un ou plusieurs produits');
     }
@@ -228,6 +311,7 @@ export class FedaPayService {
       modeLivraison: mode,
       livraisonLatitude: deliveryPoint?.latitude ?? null,
       livraisonLongitude: deliveryPoint?.longitude ?? null,
+      livraisonSouhaitee,
       distanceKm: quote?.distanceKm ?? null,
       fraisLivraison: quote?.total ?? 0,
       fraisOrion: quote?.fraisOrion ?? 0,
@@ -393,8 +477,8 @@ export class FedaPayService {
     return 'en_cours';
   }
 
-  /** Crée le payout puis le déclenche immédiatement (POST /payouts puis PUT /payouts/start). */
-  async createAndStartPayout(input: {
+  /** Crée le payout sans l'envoyer : FedaPay ne verse rien avant l'appel à startPayout. */
+  async createPayout(input: {
     amount: number;
     mode: string;
     phone: string;
@@ -419,16 +503,22 @@ export class FedaPayService {
     }), 'payout');
     const id = created.id;
     if (id === undefined || id === null) throw new BadGatewayException('FedaPay n’a pas renvoyé d’identifiant de payout');
+    return { id: String(id), status: String(created.status ?? 'pending') };
+  }
 
+  /**
+   * Déclenche l'envoi d'un payout déjà créé et renvoie son statut.
+   * Seule une FedaPayRefusedError garantit que l'argent n'est pas parti ; toute autre erreur laisse un doute.
+   */
+  async startPayout(payoutId: string): Promise<string> {
     const started = await this.request('/payouts/start', {
       method: 'PUT',
-      body: JSON.stringify({ payouts: [{ id }] }),
+      body: JSON.stringify({ payouts: [{ id: Number.isSafeInteger(Number(payoutId)) ? Number(payoutId) : payoutId }] }),
     });
     const list = (started.payouts ?? (started.data as FedaPayResource | undefined)?.payouts) as FedaPayResource[] | undefined;
-    const payout = Array.isArray(list) && list[0] ? list[0] : created;
-    const status = String(payout.status ?? created.status ?? 'pending');
-    this.logger.log(`FedaPay payout ${String(id)} started for ${input.reference} (${status}).`);
-    return { id: String(id), status };
+    const status = String((Array.isArray(list) ? list[0]?.status : undefined) ?? 'pending');
+    this.logger.log(`FedaPay payout ${payoutId} started (${status}).`);
+    return status;
   }
 
   async getPayoutStatus(payoutId: string): Promise<string> {
@@ -629,12 +719,8 @@ export class FedaPayService {
           await manager.update(Vente, transaction.venteId, { statut: 'remboursee' });
           await manager.update(VenteRemise, { venteId: transaction.venteId, statut: In(['bloquee', 'liberee']) }, { statut: 'remboursee', qrTokenHash: null });
         } else if (transaction.status === TransactionStatus.PENDING) {
-          const claim = await manager.update(
-            Transaction,
-            { id: transaction.id, status: TransactionStatus.PENDING },
-            { status: TransactionStatus.REFUNDED, stockReserved: false },
-          );
-          if (claim.affected && transaction.stockReserved) await this.restoreSaleStock(manager, transaction);
+          const claim = await this.claimPending(manager, transaction.id, TransactionStatus.REFUNDED);
+          if (claim.held) await this.restoreSaleStock(manager, transaction);
           await manager.update(Vente, transaction.venteId, { statut: 'remboursee' });
         }
         const saved = await manager.findOne(Transaction, {
@@ -650,16 +736,10 @@ export class FedaPayService {
       return saved;
     }
     if (status === 'approved' || status === 'transferred') {
+      let missing: string[] = [];
       const saved = await this.dataSource.transaction(async (manager) => {
-        if (!transaction.stockReserved) {
-          await this.reserveSaleStockInManager(manager, sale.produits, sale.quantites);
-        }
-        const claim = await manager.update(
-          Transaction,
-          { id: transaction.id, status: TransactionStatus.PENDING },
-          { status: TransactionStatus.SUCCESS, stockReserved: false },
-        );
-        if (!claim.affected) {
+        const claim = await this.claimPending(manager, transaction.id, TransactionStatus.SUCCESS);
+        if (!claim.claimed) {
           const saved = await manager.findOne(Transaction, {
             where: { id: transaction.id },
             relations: ['vente', 'vente.produits'],
@@ -667,6 +747,8 @@ export class FedaPayService {
           if (!saved) throw new BadRequestException('Transaction locale introuvable après confirmation FedaPay');
           return saved;
         }
+        // Après le claim seulement : un paiement déjà confirmé (webhook rejoué, page de paiement) ne retouche pas au stock.
+        if (!claim.held) missing = await this.takePaidStock(manager, sale);
         const paidClaim = await manager.update(Vente, { id: transaction.venteId, statut: Not('payee') }, { statut: 'payee' });
         if (paidClaim.affected) await this.plateformeFinance.creditCommission(manager, Number(sale.fraisOrion ?? 0));
         await this.createSellerRemises(manager, sale);
@@ -679,17 +761,17 @@ export class FedaPayService {
       });
       await this.notificationService.notifyOrderPaid(sale);
       await this.livraisonService.onOrderPaid(sale.id);
+      if (missing.length) {
+        await this.notificationService.notifyAdmins(`admin-sale-${sale.id}-stock`, 'admin_order', 'Commande payée sans stock suffisant',
+          `Commande ${sale.reference || `#${sale.id}`} payée en retard. Stock insuffisant : ${missing.join(', ')}. Voyez avec le vendeur, ou remboursez le client.`, sale.id);
+      }
       return saved;
     }
-    if (status === 'canceled' || status === 'cancelled' || status === 'declined') {
+    if (status === 'canceled' || status === 'cancelled' || status === 'declined' || status === 'expired') {
       return this.dataSource.transaction(async (manager) => {
-        const claim = await manager.update(
-          Transaction,
-          { id: transaction.id, status: TransactionStatus.PENDING },
-          { status: TransactionStatus.FAILED, stockReserved: false },
-        );
-        if (claim.affected) {
-          if (transaction.stockReserved) await this.restoreSaleStock(manager, transaction);
+        const claim = await this.claimPending(manager, transaction.id, TransactionStatus.FAILED);
+        if (claim.claimed) {
+          if (claim.held) await this.restoreSaleStock(manager, transaction);
           await manager.update(Vente, transaction.venteId, { statut: 'echouee' });
         }
         const saved = await manager.findOne(Transaction, {
@@ -742,6 +824,21 @@ export class FedaPayService {
         throw new BadRequestException(`Stock insuffisant pour le produit « ${product.nom} »`);
       }
     }
+  }
+
+  /** L'argent est déjà reçu : la commande est toujours acceptée. Rend les produits dont il ne restait pas assez. */
+  private async takePaidStock(manager: EntityManager, sale: Vente): Promise<string[]> {
+    const missing: string[] = [];
+    for (let index = 0; index < sale.produits.length; index++) {
+      const product = sale.produits[index];
+      const quantity = Number(sale.quantites[index] ?? 1);
+      const taken = await manager.createQueryBuilder().update(Produit).set({ stock: () => `stock - ${quantity}` })
+        .where('id = :id AND stock >= :quantity', { id: product.id, quantity }).execute();
+      if (taken.affected) continue;
+      missing.push(product.nom);
+      await manager.update(Produit, product.id, { stock: 0 });
+    }
+    return missing;
   }
 
   private async restoreSaleStock(manager: EntityManager, transaction: Transaction) {

@@ -11,6 +11,12 @@ import { NotificationService } from '../notification/notification.service';
 import { PlateformeFinanceService } from '../plateforme/plateforme-finance.service';
 import { computeSoldesRetrait } from '../paiement/retrait-balance';
 import { Boutique } from '../boutique/boutique.model';
+import { Livraison } from '../livraison/livraison.model';
+import { ServiceLivraison } from '../livraison/service-livraison.model';
+import { buildInvoicePdf } from './facture';
+
+/** Commandes que l'acheteur voit dans ses achats : payées, terminées par l'administration ou remboursées. */
+const PURCHASE_STATUSES = ['payee', 'terminee', 'remboursee'];
 
 @Injectable()
 export class VenteService {
@@ -41,7 +47,7 @@ export class VenteService {
 
   async findByUtilisateur(utilisateurId: number) {
     const sales = await this.repo.find({
-      where: { utilisateurId, statut: In(['payee', 'remboursee']) },
+      where: { utilisateurId, statut: In(PURCHASE_STATUSES) },
       relations: ['produits'],
       order: { date_achat: 'DESC' },
     });
@@ -65,6 +71,36 @@ export class VenteService {
         };
       }),
     }));
+  }
+
+  /** Facture PDF d'une commande, pour son acheteur uniquement. */
+  async invoice(userId: number, id: number) {
+    const sale = Number.isSafeInteger(id) ? await this.repo.createQueryBuilder('sale')
+      .addSelect(['sale.clientPrenom', 'sale.clientNom', 'sale.clientEmail', 'sale.clientTelephone'])
+      .where('sale.id = :id AND sale.utilisateurId = :userId AND sale.statut IN (:...statuts)', { id, userId, statuts: PURCHASE_STATUSES })
+      .getOne() : null;
+    if (!sale) throw new NotFoundException('Commande introuvable.');
+    const remises = await this.remises.find({ where: { venteId: sale.id }, order: { id: 'ASC' } });
+    const shops = remises.length ? await this.dataSource.getRepository(Boutique).find({ where: { proprietaireId: In(remises.map((remise) => remise.commercantId)) }, select: ['id', 'nom', 'address', 'proprietaireId'] }) : [];
+    const delivery = sale.modeLivraison === 'livraison' ? await this.dataSource.getRepository(Livraison).findOne({ where: { venteId: sale.id } }) : null;
+    const service = delivery?.serviceLivraisonId ? await this.dataSource.getRepository(ServiceLivraison).findOne({ where: { id: delivery.serviceLivraisonId } }) : null;
+    const pdf = await buildInvoicePdf({
+      reference: sale.reference,
+      date: new Date(sale.date_achat),
+      remboursee: sale.statut === 'remboursee',
+      client: { nom: `${sale.clientPrenom ?? ''} ${sale.clientNom ?? ''}`.trim(), email: sale.clientEmail, telephone: sale.clientTelephone },
+      vendeurs: remises.map((remise) => {
+        const shop = shops.find((item) => item.proprietaireId === remise.commercantId);
+        const articles = JSON.parse(remise.articlesJson) as Array<{ nom: string; quantite: number; prixUnitaire?: number }>;
+        return {
+          nom: shop?.nom ?? 'Boutique Orion', adresse: shop?.address ?? null, montant: remise.montantBrut || remise.montant,
+          articles: articles.map((item) => ({ nom: item.nom, quantite: item.quantite, prixUnitaire: item.prixUnitaire ?? null })),
+        };
+      }),
+      livraison: sale.modeLivraison === 'livraison' ? { frais: Number(sale.fraisLivraison ?? 0), distanceKm: sale.distanceKm, service: service?.nom ?? null } : null,
+      total: Number(sale.prix_total),
+    });
+    return { pdf, fileName: `facture-${sale.reference.replace(/[^\w-]/g, '')}.pdf` };
   }
 
   async walletForMerchant(merchantId: number) {

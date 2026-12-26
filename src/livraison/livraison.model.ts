@@ -42,6 +42,10 @@ export class Livraison {
   @Column({ type: 'double precision', nullable: true })
   longitude!: number | null;
 
+  /** Jour au plus tard choisi par le client (AAAA-MM-JJ) ; vide pour les commandes d'avant cette option. */
+  @Column({ type: 'date', nullable: true })
+  livraisonSouhaitee!: string | null;
+
   @Column({ type: 'float', nullable: true })
   distanceKm!: number | null;
 
@@ -78,6 +82,16 @@ export class Livraison {
   /** Essais de code faux ; au-delà de la limite le livreur doit passer par son gestionnaire. */
   @Column({ type: 'integer', default: 0 })
   tentativesCode!: number;
+
+  /** Dernière position envoyée par le livreur ; effacée à la remise du colis. Lue seulement par le suivi du client et du gestionnaire. */
+  @Column({ type: 'double precision', nullable: true, select: false })
+  positionLatitude!: number | null;
+
+  @Column({ type: 'double precision', nullable: true, select: false })
+  positionLongitude!: number | null;
+
+  @Column({ type: 'timestamp with time zone', nullable: true, select: false })
+  positionAt!: Date | null;
 
   @CreateDateColumn()
   createdAt!: Date;

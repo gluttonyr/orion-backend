@@ -66,9 +66,11 @@ export class OrderStatusService {
       const pending = await manager.find(Transaction, { where: { venteId: id, status: TransactionStatus.PENDING } });
 
       // 1. Stock : on libère quand la commande cesse de bloquer des articles, on réserve quand elle redevient active.
-      if (HOLDS_STOCK.has(current) && !HOLDS_STOCK.has(target)) {
+      //    Exception : un paiement laissé sans suite a déjà rendu ses articles.
+      const holds = HOLDS_STOCK.has(current) && !(current === 'en_attente' && pending.length > 0 && pending.every((transaction) => !transaction.stockReserved));
+      if (holds && !HOLDS_STOCK.has(target)) {
         await this.adjustStock(manager, order, +1);
-      } else if (!HOLDS_STOCK.has(current) && HOLDS_STOCK.has(target)) {
+      } else if (!holds && HOLDS_STOCK.has(target)) {
         await this.adjustStock(manager, order, -1);
       }
 

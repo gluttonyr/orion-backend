@@ -1,10 +1,12 @@
 import { BadRequestException, Body, Controller, Get, Headers, Param, ParseIntPipe, Patch, Post, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { Public } from '../auth/public.decorator';
 import { NotificationService } from './notification.service';
+import { PushService } from './push.service';
 
 @Controller('notifications')
 export class NotificationController {
-  constructor(private readonly notifications: NotificationService, private readonly jwt: JwtService) {}
+  constructor(private readonly notifications: NotificationService, private readonly push: PushService, private readonly jwt: JwtService) {}
 
   @Get()
   async list(@Headers('authorization') authorization?: string) {
@@ -23,6 +25,19 @@ export class NotificationController {
     if (body?.types === undefined) return this.notifications.markAllRead(userId);
     if (!Array.isArray(body.types) || body.types.length > 50) throw new BadRequestException('Types de notification invalides.');
     return this.notifications.markAllRead(userId, body.types.filter((type): type is string => typeof type === 'string'));
+  }
+
+  /** L'application donne l'adresse d'envoi du téléphone à chaque ouverture, une fois connectée. */
+  @Post('appareils')
+  async registerDevice(@Headers('authorization') authorization?: string, @Body() body?: { token?: unknown }) {
+    return this.push.register(await this.userId(authorization), body?.token);
+  }
+
+  /** Déconnexion. Sans session exigée : elle peut avoir expiré, et seul ce téléphone connaît son adresse d'envoi. */
+  @Public()
+  @Post('appareils/retirer')
+  async removeDevice(@Body() body?: { token?: unknown }) {
+    return this.push.unregister(body?.token);
   }
 
   private async userId(authorization?: string): Promise<number> {

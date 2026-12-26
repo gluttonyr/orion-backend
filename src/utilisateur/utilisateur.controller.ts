@@ -1,8 +1,10 @@
-import { Body, Controller, Post, Get, Param, Put, Delete, UploadedFile, UseInterceptors, Headers, ForbiddenException, UnauthorizedException, HttpCode } from "@nestjs/common";
+import { Body, Controller, Post, Get, Param, Put, Delete, UploadedFile, UseInterceptors, Headers, ForbiddenException, UnauthorizedException, HttpCode, Ip } from "@nestjs/common";
 import { FileInterceptor } from "@nestjs/platform-express";
 import { UtilisateurService } from "./utilisateur.service";
 import { PasswordResetService } from "./password-reset.service";
 import { JwtService } from "@nestjs/jwt";
+import { loginLimiter } from "../auth/login-limiter";
+import { imageUpload } from "../upload/safe-storage";
 import { Public } from "../auth/public.decorator";
 import { Roles } from "../auth/roles.decorator";
 import { CurrentUser, type CurrentUserClaims } from "../auth/current-user.decorator";
@@ -31,7 +33,12 @@ export class UtilisateurController {
   // LOGIN
   @Post('login')
   @Public()
-  async login(@Body() body: any) { return this.userService.login(body.email, body.password);}
+  async login(@Body() body: any, @Ip() ip: string) {
+    loginLimiter.attempt(body?.email, ip);
+    const session = await this.userService.login(body?.email, body?.password);
+    loginLimiter.success(body?.email, ip);
+    return session;
+  }
 
   // MOT DE PASSE OUBLIÉ — 1. envoi du code, 2. vérification, 3. nouveau mot de passe
   @Post('password/forgot')
@@ -47,8 +54,10 @@ export class UtilisateurController {
   @Post('password/reset')
   @Public()
   @HttpCode(200)
-  resetPassword(@Body() body: { email?: string; resetToken?: string; password?: string }) {
-    return this.passwordReset.resetPassword(body?.email, body?.resetToken, body?.password);
+  async resetPassword(@Body() body: { email?: string; resetToken?: string; password?: string }) {
+    const result = await this.passwordReset.resetPassword(body?.email, body?.resetToken, body?.password);
+    loginLimiter.forget(body?.email);
+    return result;
   }
 
   // GET ALL USERS
@@ -63,9 +72,10 @@ export class UtilisateurController {
   @Roles('ADMIN')
   async findAll(@Headers('authorization') authorization: string) { await this.requireAdmin(authorization); return this.userService.findAll();}
 
-  // GET ONE USER
+  /** Fiche complète (e-mail, téléphone, adresse) : seulement la sienne, ou pour l'administration. */
   @Get(':id')
-  async findOne(@Param('id') id: string) {
+  async findOne(@Param('id') id: string, @CurrentUser() caller: CurrentUserClaims) {
+    if (caller.role !== 'ADMIN' && caller.id !== Number(id)) throw new ForbiddenException('Vous ne pouvez consulter que votre propre profil.');
     const { password: _password, ...user } = await this.userService.findOne(Number(id));
     return user;
   }
@@ -78,7 +88,7 @@ export class UtilisateurController {
 
   // UPDATE USER + IMAGE UPLOAD
   @Put(':id')
-  @UseInterceptors(FileInterceptor('image'))
+  @UseInterceptors(FileInterceptor('image', imageUpload({ folder: 'profile' })))
   async update(
     @Param('id') id: string,
     @Body() body: any,

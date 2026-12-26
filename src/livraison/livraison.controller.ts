@@ -1,27 +1,21 @@
 import { BadRequestException, Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname, join } from 'path';
-import { existsSync, mkdirSync } from 'fs';
+import { unlink } from 'fs/promises';
 import { Roles } from '../auth/roles.decorator';
 import { CurrentUser, type CurrentUserClaims } from '../auth/current-user.decorator';
 import { AdminGuard } from '../admin/admin.guard';
-import { getUploadRoot } from '../upload/upload-root';
+import { imageUpload } from '../upload/safe-storage';
 import { readPoint } from './tarif-livraison';
 import { DELIVERY_FILTERS, LivraisonService, type DeliveryFilter } from './livraison.service';
 
-const logoUpload = FileInterceptor('logo', {
-  storage: diskStorage({
-    destination: (_req, _file, callback) => {
-      const directory = join(getUploadRoot(), 'services-livraison');
-      if (!existsSync(directory)) mkdirSync(directory, { recursive: true });
-      callback(null, directory);
-    },
-    filename: (_req, file, callback) => callback(null, `service-${Date.now()}-${Math.round(Math.random() * 1e9)}${extname(file.originalname).toLowerCase()}`),
-  }),
-  limits: { fileSize: 5 * 1024 * 1024 },
-  fileFilter: (_req, file, callback) => callback(file.mimetype.startsWith('image/') ? null : new BadRequestException('Le logo doit être une image.'), file.mimetype.startsWith('image/')),
-});
+const logoUpload = FileInterceptor('logo', imageUpload({ folder: 'services-livraison', prefix: 'service-' }));
+const photoUpload = FileInterceptor('photo', imageUpload({ folder: 'profile', prefix: 'livreur-' }));
+
+/** Garde la photo seulement si le compte a bien été enregistré. */
+async function withPhoto<T>(photo: Express.Multer.File | undefined, save: (path?: string) => Promise<T>) {
+  try { return await save(photo && `profile/${photo.filename}`); }
+  catch (error) { if (photo) await unlink(photo.path).catch(() => undefined); throw error; }
+}
 
 @Controller()
 export class LivraisonController {
@@ -68,14 +62,21 @@ export class LivraisonController {
 
   @Post('livraison/livraisons/:id/prendre-en-charge')
   @Roles('GESTIONNAIRE_LIVRAISON')
-  async claim(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number) {
-    return this.livraisons.claim(await this.livraisons.managerContext(user.id), id);
+  async claim(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Body() body: { livreurId?: unknown }) {
+    return this.livraisons.claim(await this.livraisons.managerContext(user.id), id, body?.livreurId);
   }
 
   @Patch('livraison/livraisons/:id/attribuer')
   @Roles('GESTIONNAIRE_LIVRAISON')
   async assign(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Body() body: { livreurId?: unknown }) {
     return this.livraisons.assign(await this.livraisons.managerContext(user.id), id, body?.livreurId);
+  }
+
+  /** Où en est le livreur sur la carte, comme pour le client. */
+  @Get('livraison/livraisons/:id/suivi')
+  @Roles('GESTIONNAIRE_LIVRAISON')
+  async managerTracking(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Query('trajet') known?: string) {
+    return this.livraisons.managerTracking(await this.livraisons.managerContext(user.id), id, known);
   }
 
   @Get('livraison/livreurs')
@@ -86,14 +87,16 @@ export class LivraisonController {
 
   @Post('livraison/livreurs')
   @Roles('GESTIONNAIRE_LIVRAISON')
-  async createCourier(@CurrentUser() user: CurrentUserClaims, @Body() body: Record<string, unknown>) {
-    return this.livraisons.createCourier(await this.livraisons.managerContext(user.id), body);
+  @UseInterceptors(photoUpload)
+  createCourier(@CurrentUser() user: CurrentUserClaims, @Body() body: Record<string, unknown>, @UploadedFile() photo?: Express.Multer.File) {
+    return withPhoto(photo, async (path) => this.livraisons.createCourier(await this.livraisons.managerContext(user.id), body, path));
   }
 
   @Patch('livraison/livreurs/:id')
   @Roles('GESTIONNAIRE_LIVRAISON')
-  async updateCourier(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Body() body: Record<string, unknown>) {
-    return this.livraisons.updateCourier(await this.livraisons.managerContext(user.id), id, body);
+  @UseInterceptors(photoUpload)
+  updateCourier(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Body() body: Record<string, unknown>, @UploadedFile() photo?: Express.Multer.File) {
+    return withPhoto(photo, async (path) => this.livraisons.updateCourier(await this.livraisons.managerContext(user.id), id, body, path));
   }
 
   @Get('livraison/statistiques')
@@ -102,7 +105,7 @@ export class LivraisonController {
     return this.livraisons.statistics(await this.livraisons.managerContext(user.id), period);
   }
 
-  // --- Livreur (app mobile)
+  // --- Livreur (site et app)
   @Get('livreur/livraisons')
   @Roles('LIVREUR')
   async myDeliveries(@CurrentUser() user: CurrentUserClaims) {
@@ -119,6 +122,16 @@ export class LivraisonController {
   @Roles('LIVREUR')
   async advance(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Body() body: { statut?: unknown }) {
     return this.livraisons.advance(await this.livraisons.courierContext(user.id), id, body?.statut);
+  }
+
+  /** Position du téléphone du livreur, envoyée toutes les 5 s tant qu'il a un colis et que l'app est ouverte. */
+  @Post('livreur/position')
+  @HttpCode(200)
+  @Roles('LIVREUR')
+  async position(@CurrentUser() user: CurrentUserClaims, @Body() body: { latitude?: unknown; longitude?: unknown; trajet?: unknown; source?: unknown }) {
+    const point = readPoint(body?.latitude, body?.longitude);
+    if (!point) throw new BadRequestException('Position absente.');
+    return this.livraisons.savePosition(await this.livraisons.courierContext(user.id), point, body?.trajet, body?.source === 'web');
   }
 
   /** Remise au client : contenu du QR scanné ou code à 6 chiffres. */
@@ -158,5 +171,11 @@ export class LivraisonController {
   @Get('livraison/mes-livraisons')
   async customerDeliveries(@CurrentUser() user: CurrentUserClaims) {
     return this.livraisons.customerDeliveries(user.id);
+  }
+
+  /** Suivi en direct, réservé au client de la commande. « trajet » : version du tracé déjà reçue, pour ne pas le renvoyer. */
+  @Get('livraison/mes-livraisons/:id/suivi')
+  async tracking(@CurrentUser() user: CurrentUserClaims, @Param('id', ParseIntPipe) id: number, @Query('trajet') known?: string) {
+    return this.livraisons.customerTracking(user.id, id, known);
   }
 }

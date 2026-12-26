@@ -46,7 +46,6 @@ export class UploadService {
     const fileName = this.generateFileName(file);
 
     const fullPath = path.join(folderPath, fileName);
-    console.log('Saving file to:', fullPath);
 
     // Sauvegarde fichier
     if (file.buffer) {

@@ -30,7 +30,8 @@ export class PanierController {
   // CREATE
   @Post()
   async create(@Body() body: Partial<Panier>, @Headers('authorization') authorization: string) {
-    return this.panierService.create({ ...body, utilisateurId: await this.getUserId(authorization) });
+    const { id: _id, utilisateur: _utilisateur, ...safeBody } = body ?? {};
+    return this.panierService.create({ ...safeBody, utilisateurId: await this.getUserId(authorization) });
   }
 
   @Get('me')
@@ -76,7 +77,7 @@ export class PanierController {
   async update(@Param('id') id: string, @Body() body: Partial<Panier>, @Headers('authorization') authorization: string) {
     const userId = await this.getUserId(authorization);
     await this.ownedPanier(Number(id), userId);
-    const { utilisateurId: _ignored, utilisateur: _ignoredUser, ...safeBody } = body;
+    const { id: _id, utilisateurId: _ignored, utilisateur: _ignoredUser, ...safeBody } = body;
     return this.panierService.update(Number(id), safeBody);
   }
 

@@ -1,3 +1,4 @@
+import { Produit } from '../produit/produit.model';
 import { Injectable } from '@nestjs/common';
 import { DataSource, Repository } from 'typeorm';
 import { Boutique } from './boutique.model';
@@ -20,7 +21,10 @@ export class BoutiqueRepository extends Repository<Boutique> {
   }
 
   async findBoutiquesByOwner(proprietaireId: number) {
-    return this.find({ where: { proprietaireId }, relations: ['produits'], order: { dateCreation: 'DESC' } });
+    const boutiques = await this.find({ where: { proprietaireId }, relations: ['produits'], order: { dateCreation: 'DESC' } });
+    // Une boutique par compte : ses produits sont ceux du vendeur. La colonne nombreProduits n'est jamais tenue à jour.
+    const nombreProduits = boutiques.length ? await this.manager.countBy(Produit, { proprietaireId }) : 0;
+    return boutiques.map((boutique) => Object.assign(boutique, { nombreProduits }));
   }
 
   async countBoutiquesByOwner(proprietaireId: number) {
