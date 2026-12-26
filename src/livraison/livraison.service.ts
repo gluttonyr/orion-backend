@@ -44,6 +44,14 @@ const checkedPhone = (value: unknown, current?: string | null): string => {
   return phone;
 };
 
+function checkPassword(value: unknown): asserts value is string {
+  if (typeof value !== 'string' || value.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
+}
+async function hashedPassword(value: unknown): Promise<string> {
+  checkPassword(value);
+  return bcrypt.hash(value, await bcrypt.genSalt());
+}
+
 /** Sans nouvelle de l'application depuis ce délai, la page web du livreur peut prendre le relais. */
 const APP_PRIORITY_MS = 30_000;
 /** Étapes que le livreur déclare lui-même ; « livree » viendra du scan du QR. */
@@ -179,6 +187,16 @@ export class LivraisonService {
     if (!service) throw new NotFoundException('Service de livraison introuvable.');
     const user = await this.createAccount(this.dataSource.manager, input, UserRole.GESTIONNAIRE_LIVRAISON, serviceId);
     return { id: user.id, prenom: user.prenom, nom: user.nom, email: user.email, telephone: user.contact };
+  }
+
+  /** Le mot de passe d'un gestionnaire est choisi, et changé si besoin, par l'administration. */
+  async setManagerPassword(id: number, motDePasse: unknown) {
+    const repo = this.dataSource.getRepository(Utilisateur);
+    // Uniquement un gestionnaire : cette route ne doit jamais toucher le compte d'un client ou d'un administrateur.
+    const user = await repo.findOne({ where: { id, role: UserRole.GESTIONNAIRE_LIVRAISON } });
+    if (!user) throw new NotFoundException('Gestionnaire introuvable.');
+    await repo.update(user.id, { password: await hashedPassword(motDePasse) });
+    return { ok: true };
   }
 
   // ---------------------------------------------------------------- prix de livraison
@@ -404,8 +422,7 @@ export class LivraisonService {
       if (input.nom !== undefined) user.nom = text(input.nom, 80) || user.nom;
       if (input.telephone !== undefined) user.contact = text(input.telephone, 30) ? checkedPhone(input.telephone, user.contact) : user.contact;
       if (input.motDePasse !== undefined && input.motDePasse !== '') {
-        if (typeof input.motDePasse !== 'string' || input.motDePasse.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
-        user.password = await bcrypt.hash(input.motDePasse, await bcrypt.genSalt());
+        user.password = await hashedPassword(input.motDePasse);
       }
       if (photo) user.image = photo;
       await manager.save(Utilisateur, user);
@@ -740,8 +757,8 @@ export class LivraisonService {
   }
 
   /**
-   * Crée un compte de connexion. Livreur : mot de passe choisi par son gestionnaire. Gestionnaire : mot de passe
-   * provisoire donné par l'administrateur, que le gestionnaire remplace à sa première connexion.
+   * Crée un compte de connexion. Le mot de passe est donné par celui qui crée le compte : l'administration pour un
+   * gestionnaire, le gestionnaire pour un livreur.
    */
   private async createAccount(manager: EntityManager, input: AccountInput, role: UserRole, serviceId: number, image?: string) {
     const prenom = text(input.prenom, 80);
@@ -751,14 +768,13 @@ export class LivraisonService {
     if (!EMAIL_RE.test(email)) throw new BadRequestException('Indiquez une adresse e-mail valide : elle sert d’identifiant de connexion.');
     if (!text(input.telephone, 30)) throw new BadRequestException('Indiquez un numéro de téléphone.');
     const telephone = checkedPhone(input.telephone);
-    if (typeof input.motDePasse !== 'string' || input.motDePasse.length < 8) throw new BadRequestException('Le mot de passe doit contenir au moins 8 caractères.');
+    checkPassword(input.motDePasse);
     const taken = await manager.getRepository(Utilisateur).createQueryBuilder('user').where('LOWER(TRIM(user.email)) = :email', { email }).getExists();
     if (taken) throw new ConflictException('Cette adresse e-mail est déjà utilisée par un autre compte.');
     try {
       return await manager.save(Utilisateur, manager.create(Utilisateur, {
         prenom, nom, email, contact: telephone, role, serviceLivraisonId: serviceId, ...(image ? { image } : {}),
-        doitChangerMotDePasse: role === UserRole.GESTIONNAIRE_LIVRAISON,
-        password: await bcrypt.hash(input.motDePasse, await bcrypt.genSalt()),
+        password: await hashedPassword(input.motDePasse),
       }));
     } catch (error) {
       if ((error as { code?: string })?.code === '23505') throw new ConflictException('Cette adresse e-mail est déjà utilisée par un autre compte.');

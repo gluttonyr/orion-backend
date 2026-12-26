@@ -46,6 +46,12 @@ export class LivraisonController {
     return this.livraisons.createManager(id, body);
   }
 
+  @Patch('admin/gestionnaires-livraison/:id/mot-de-passe')
+  @UseGuards(AdminGuard)
+  setManagerPassword(@Param('id', ParseIntPipe) id: number, @Body() body: { motDePasse?: unknown }) {
+    return this.livraisons.setManagerPassword(id, body?.motDePasse);
+  }
+
   // --- Gestionnaire d'un service de livraison
   @Get('livraison/apercu')
   @Roles('GESTIONNAIRE_LIVRAISON')
